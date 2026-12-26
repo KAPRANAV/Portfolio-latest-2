@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUpRight } from '@phosphor-icons/react';
+import { ArrowDown, ArrowUpRight, DownloadSimple } from '@phosphor-icons/react';
 import { PROFILE } from '../data/portfolio';
 
 interface HeroProps {
@@ -31,6 +31,21 @@ export function Hero({ onNavigate }: HeroProps) {
         <h1 className="font-display font-bold text-[clamp(3.35rem,1.25rem+9.8vw,9.25rem)] leading-[0.89] tracking-[-0.048em] text-[#ffffff] uppercase">
           {PROFILE.name}
         </h1>
+
+        <div className="mt-8 md:mt-10 flex flex-wrap items-center gap-4">
+          <a
+            href={PROFILE.resumeUrl}
+            download="K-A-Pranav-Resume.pdf"
+            className="group inline-flex items-center justify-center gap-2.5 min-h-[46px] px-6 py-2.5 text-[0.875rem] font-semibold tracking-[-0.01em] text-[#0e0e0e] bg-[#ffffff] rounded-sm hover:bg-[var(--color-signal)] hover:text-white transition-colors duration-150"
+          >
+            <DownloadSimple
+              size={16}
+              weight="bold"
+              className="transition-transform duration-150 group-hover:translate-y-0.5"
+            />
+            <span>Download Resume</span>
+          </a>
+        </div>
       </div>
 
       <div className="relative z-10 max-w-[1280px] w-full mx-auto px-6 md:px-12 pt-7 border-t border-white/15 flex flex-wrap items-center justify-between gap-x-8 gap-y-4">

@@ -2,7 +2,7 @@
 
 Personal portfolio website built with **React 19**, **TypeScript**, **Tailwind CSS v4**, **Framer Motion**, **Lenis**, and **Vite 8**.
 
-Features a monochrome architectural grid aesthetic, curtain loading screen, crystal liquid-glass navigation bar with real-time 2D shallow-water simulation, sticky stacked sections, and a validated mailto contact form.
+Features a monochrome architectural grid aesthetic, curtain loading screen, crystal liquid-glass navigation bar with real-time 2D shallow-water simulation, sticky stacked sections, a resume download button, and a validated contact form (powered by FormSubmit AJAX to `kapranav011@gmail.com`, or Web3Forms if `VITE_WEB3FORMS_KEY` is set).
 
 ## Selected Projects
 

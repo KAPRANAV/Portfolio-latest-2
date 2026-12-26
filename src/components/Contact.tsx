@@ -1,5 +1,5 @@
-import { useRef, useState, type FormEvent } from 'react';
-import { ArrowUp, ArrowUpRight, Check, Copy } from '@phosphor-icons/react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { ArrowUp, ArrowUpRight, Check, CircleNotch, Copy } from '@phosphor-icons/react';
 import { toast } from 'sonner';
 import { PROFILE } from '../data/portfolio';
 
@@ -15,19 +15,44 @@ interface FormErrors {
   message?: string;
 }
 
+type SubmitStatus =
+  | { kind: 'idle' }
+  | { kind: 'sending' }
+  | { kind: 'sent'; message: string }
+  | { kind: 'error'; message: string; mailtoHref: string };
+
 interface ContactProps {
   onBackToTop: () => void;
 }
 
+const REQUEST_TIMEOUT_MS = 12000;
+
+function buildMailtoHref(form: FormState): string {
+  const subject = encodeURIComponent(`Message from ${form.name.trim() || 'Portfolio Visitor'}`);
+  const body = encodeURIComponent(
+    `Name: ${form.name.trim()}\nEmail: ${form.email.trim()}\n\n${form.message.trim()}`
+  );
+  return `mailto:${PROFILE.email}?subject=${subject}&body=${body}`;
+}
+
 export function Contact({ onBackToTop }: ContactProps) {
   const [form, setForm] = useState<FormState>({ name: '', email: '', message: '' });
+  const [honeypot, setHoneypot] = useState('');
   const [touched, setTouched] = useState<Partial<Record<keyof FormState, boolean>>>({});
   const [errors, setErrors] = useState<FormErrors>({});
+  const [status, setStatus] = useState<SubmitStatus>({ kind: 'idle' });
   const [copiedEmail, setCopiedEmail] = useState(false);
 
   const nameRef = useRef<HTMLInputElement>(null);
   const emailRef = useRef<HTMLInputElement>(null);
   const messageRef = useRef<HTMLTextAreaElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
 
   const validateField = (field: keyof FormState, value: string): string | undefined => {
     const trimmed = value.trim();
@@ -56,8 +81,10 @@ export function Contact({ onBackToTop }: ContactProps) {
     }
   };
 
-  const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (status.kind === 'sending') return;
+
     const nextErrors: FormErrors = {
       name: validateField('name', form.name),
       email: validateField('email', form.email),
@@ -79,16 +106,119 @@ export function Contact({ onBackToTop }: ContactProps) {
       return;
     }
 
-    const subject = encodeURIComponent(`Message from ${form.name.trim()}`);
-    const body = encodeURIComponent(
-      `Name: ${form.name.trim()}\nEmail: ${form.email.trim()}\n\n${form.message.trim()}`
-    );
-    const link = document.createElement('a');
-    link.href = `mailto:${PROFILE.email}?subject=${subject}&body=${body}`;
-    link.rel = 'noopener noreferrer';
-    link.click();
-    toast.success('Opening mail draft');
+    // Silently ignore automated spam submissions
+    if (honeypot.trim()) {
+      setForm({ name: '', email: '', message: '' });
+      setTouched({});
+      setStatus({ kind: 'sent', message: 'Message sent. Thanks for reaching out.' });
+      return;
+    }
+
+    const payload = {
+      name: form.name.trim(),
+      email: form.email.trim(),
+      message: form.message.trim(),
+    };
+    const mailtoHref = buildMailtoHref(payload);
+
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const timeoutId = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
+    setStatus({ kind: 'sending' });
+
+    try {
+      const web3FormsKey = import.meta.env.VITE_WEB3FORMS_KEY as string | undefined;
+      const endpoint = web3FormsKey
+        ? 'https://api.web3forms.com/submit'
+        : `https://formsubmit.co/ajax/${PROFILE.email}`;
+
+      const body = web3FormsKey
+        ? {
+            access_key: web3FormsKey,
+            name: payload.name,
+            email: payload.email,
+            message: payload.message,
+            subject: `Portfolio message from ${payload.name}`,
+            botcheck: '',
+          }
+        : {
+            name: payload.name,
+            email: payload.email,
+            message: payload.message,
+            _subject: `Portfolio message from ${payload.name}`,
+            _template: 'table',
+            _captcha: 'false',
+            _honey: '',
+          };
+
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+
+      const data = (await res.json().catch(() => null)) as {
+        success?: boolean | string;
+        message?: string;
+      } | null;
+
+      const isSuccess = res.ok && (data?.success === true || data?.success === 'true');
+      if (isSuccess) {
+        setForm({ name: '', email: '', message: '' });
+        setTouched({});
+        setErrors({});
+        setStatus({
+          kind: 'sent',
+          message: 'Message sent. I will get back to you soon.',
+        });
+        toast.success('Message sent');
+        return;
+      }
+
+      const serverMsg = data?.message ?? '';
+      if (/activat/i.test(serverMsg)) {
+        setStatus({
+          kind: 'error',
+          message:
+            'This contact form is waiting for one-time email confirmation by the site owner. You can also email me directly.',
+          mailtoHref,
+        });
+        toast.error('Form needs one-time activation');
+        return;
+      }
+
+      setStatus({
+        kind: 'error',
+        message: 'Could not send right now. Please try again or send via email directly.',
+        mailtoHref,
+      });
+      toast.error('Could not send message');
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError' && abortRef.current !== controller) {
+        return;
+      }
+      setStatus({
+        kind: 'error',
+        message:
+          'Network error while sending your message. Please try again or use your email app below.',
+        mailtoHref,
+      });
+      toast.error('Failed to send message');
+    } finally {
+      window.clearTimeout(timeoutId);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
+    }
   };
+
+  const isSending = status.kind === 'sending';
 
   return (
     <footer className="w-full min-h-[100svh] flex flex-col justify-between pt-20 pb-10 md:pt-28 md:pb-12">
@@ -145,6 +275,19 @@ export function Contact({ onBackToTop }: ContactProps) {
           </div>
 
           <form onSubmit={handleSubmit} noValidate className="lg:col-span-7 space-y-7">
+            <div aria-hidden="true" className="visually-hidden">
+              <label htmlFor="c-website">Leave this field blank</label>
+              <input
+                id="c-website"
+                name="_honey"
+                type="text"
+                tabIndex={-1}
+                autoComplete="off"
+                value={honeypot}
+                onChange={(e) => setHoneypot(e.target.value)}
+              />
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-7">
               <div>
                 <label htmlFor="c-name" className="block font-mono text-[0.75rem] text-[#a0a09a] mb-2">
@@ -239,12 +382,43 @@ export function Contact({ onBackToTop }: ContactProps) {
               )}
             </div>
 
-            <button
-              type="submit"
-              className="inline-flex items-center justify-center min-h-[46px] px-7 py-2.5 text-[0.875rem] font-semibold text-[#0e0e0e] bg-[#ffffff] rounded-sm hover:bg-[var(--color-signal)] hover:text-white transition-colors duration-150 cursor-pointer"
-            >
-              Send message
-            </button>
+            <div className="flex flex-wrap items-center gap-4">
+              <button
+                type="submit"
+                disabled={isSending}
+                aria-busy={isSending}
+                className="inline-flex items-center justify-center gap-2 min-h-[46px] px-7 py-2.5 text-[0.875rem] font-semibold text-[#0e0e0e] bg-[#ffffff] rounded-sm hover:bg-[var(--color-signal)] hover:text-white disabled:opacity-60 disabled:cursor-not-allowed disabled:hover:bg-[#ffffff] disabled:hover:text-[#0e0e0e] transition-colors duration-150 cursor-pointer"
+              >
+                {isSending && <CircleNotch size={16} className="animate-spin" />}
+                <span>{isSending ? 'Sending...' : 'Send message'}</span>
+              </button>
+            </div>
+
+            {status.kind === 'sent' && (
+              <p
+                role="status"
+                aria-live="polite"
+                className="text-[0.875rem] text-[#b7e4c7] font-medium"
+              >
+                {status.message}
+              </p>
+            )}
+
+            {status.kind === 'error' && (
+              <p
+                role="alert"
+                className="text-[0.875rem] text-[#f29d93] leading-relaxed"
+              >
+                {status.message}{' '}
+                <a
+                  href={status.mailtoHref}
+                  className="underline underline-offset-4 text-white hover:text-[var(--color-signal)] transition-colors"
+                >
+                  Open email app
+                </a>
+                .
+              </p>
+            )}
           </form>
         </div>
       </div>

@@ -31,6 +31,7 @@ export const PROFILE = {
   email: 'kapranav011@gmail.com',
   github: 'https://github.com/KAPRANAV',
   linkedin: 'https://www.linkedin.com/in/k-a-pranav-4613b7377',
+  resumeUrl: '/K-A-Pranav-Resume.pdf',
   summary:
     'Computer Engineering graduate building full-stack web apps with React.js, Node.js, Express.js, and MongoDB, alongside practical AI tools in Python.',
 };
