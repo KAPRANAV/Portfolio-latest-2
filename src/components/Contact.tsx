@@ -1,7 +1,17 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, type FormEvent, type MouseEvent } from 'react';
 import { ArrowUp, ArrowUpRight, Check, CircleNotch, Copy } from '@phosphor-icons/react';
+import { AnimatePresence, motion, useReducedMotion, useScroll, useTransform } from 'framer-motion';
 import { toast } from 'sonner';
 import { PROFILE } from '../data/portfolio';
+import {
+  EASE_OUT_EXPO,
+  Magnetic,
+  MaskReveal,
+  RuleDraw,
+  TextReveal,
+  VIEWPORT_ONCE,
+} from './MotionPrimitives';
+import { AmbientLiveField, LiveClockIST, SparkBurst } from './LiveEffects';
 
 interface FormState {
   name: string;
@@ -35,14 +45,25 @@ function buildMailtoHref(form: FormState): string {
   return `mailto:${PROFILE.email}?subject=${subject}&body=${body}`;
 }
 
-export function Contact({ onBackToTop }: ContactProps) {
+export const Contact = memo(function Contact({ onBackToTop }: ContactProps) {
+  const shouldReduce = useReducedMotion();
   const [form, setForm] = useState<FormState>({ name: '', email: '', message: '' });
   const [honeypot, setHoneypot] = useState('');
   const [touched, setTouched] = useState<Partial<Record<keyof FormState, boolean>>>({});
   const [errors, setErrors] = useState<FormErrors>({});
   const [status, setStatus] = useState<SubmitStatus>({ kind: 'idle' });
   const [copiedEmail, setCopiedEmail] = useState(false);
+  const [sparkCount, setSparkCount] = useState(0);
 
+  const footerRef = useRef<HTMLElement>(null);
+  const { scrollYProgress: footerScroll } = useScroll({
+    target: footerRef,
+    offset: ['start end', 'end end'],
+  });
+  const stampRotate = useTransform(footerScroll, [0, 1], [-45, 95]);
+  const rectRef = useRef<DOMRect | null>(null);
+  const rafRef = useRef(0);
+  const pendingRef = useRef<{ x: number; y: number } | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   const emailRef = useRef<HTMLInputElement>(null);
   const messageRef = useRef<HTMLTextAreaElement>(null);
@@ -51,7 +72,30 @@ export function Contact({ onBackToTop }: ContactProps) {
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
     };
+  }, []);
+
+  const handleFooterEnter = useCallback((e: MouseEvent<HTMLElement>) => {
+    rectRef.current = e.currentTarget.getBoundingClientRect();
+  }, []);
+
+  const handleFooterLeave = useCallback(() => {
+    rectRef.current = null;
+  }, []);
+
+  const handleFooterMove = useCallback((e: MouseEvent<HTMLElement>) => {
+    const rect = rectRef.current ?? e.currentTarget.getBoundingClientRect();
+    pendingRef.current = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    if (rafRef.current) return;
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = 0;
+      const el = footerRef.current;
+      const pt = pendingRef.current;
+      if (!el || !pt) return;
+      el.style.setProperty('--cx', `${pt.x}px`);
+      el.style.setProperty('--cy', `${pt.y}px`);
+    });
   }, []);
 
   const validateField = (field: keyof FormState, value: string): string | undefined => {
@@ -74,6 +118,7 @@ export function Contact({ onBackToTop }: ContactProps) {
     try {
       await navigator.clipboard.writeText(PROFILE.email);
       setCopiedEmail(true);
+      setSparkCount((c) => c + 1);
       toast.success('Email copied');
       window.setTimeout(() => setCopiedEmail(false), 2000);
     } catch {
@@ -106,7 +151,6 @@ export function Contact({ onBackToTop }: ContactProps) {
       return;
     }
 
-    // Silently ignore automated spam submissions
     if (honeypot.trim()) {
       setForm({ name: '', email: '', message: '' });
       setTouched({});
@@ -221,57 +265,146 @@ export function Contact({ onBackToTop }: ContactProps) {
   const isSending = status.kind === 'sending';
 
   return (
-    <footer className="w-full min-h-[100svh] flex flex-col justify-between pt-20 pb-10 md:pt-28 md:pb-12">
-      <div className="max-w-[1280px] w-full mx-auto px-6 md:px-12">
-        <div className="flex items-baseline justify-between gap-4 pb-6 border-b border-white/14 mb-12 md:mb-16">
-          <h2 className="font-display font-bold text-[clamp(2.5rem,1.4rem+3.8vw,4.75rem)] leading-[0.95] tracking-[-0.042em] text-[#ffffff]">
-            Let’s talk.
-          </h2>
-          <span className="font-mono text-[0.78125rem] text-[var(--color-dark-muted)] tabular-nums">
-            05
-          </span>
+    <footer
+      ref={footerRef}
+      onMouseEnter={handleFooterEnter}
+      onMouseLeave={handleFooterLeave}
+      onMouseMove={handleFooterMove}
+      className="contact-surface relative w-full min-h-[100svh] flex flex-col justify-between pt-20 pb-10 md:pt-28 md:pb-12 overflow-hidden"
+    >
+      {/* Live interactive constellation particle field */}
+      <AmbientLiveField particleCount={32} />
+
+      {/* Scroll-rotating editorial circular stamp */}
+      <motion.svg
+        aria-hidden="true"
+        viewBox="0 0 180 180"
+        style={shouldReduce ? undefined : { rotate: stampRotate }}
+        className="pointer-events-none hidden lg:block absolute right-14 bottom-24 w-36 h-36 opacity-[0.14] select-none will-change-transform"
+      >
+        <defs>
+          <path
+            id="contact-stamp-path"
+            d="M 90, 90 m -66, 0 a 66,66 0 1,1 132,0 a 66,66 0 1,1 -132,0"
+          />
+        </defs>
+        <text fill="#ffffff" fontSize="10.5" fontFamily="IBM Plex Mono, monospace" letterSpacing="3.4">
+          <textPath href="#contact-stamp-path">
+            LET’S BUILD • GET IN TOUCH •
+          </textPath>
+        </text>
+        <circle cx="90" cy="90" r="4" fill="#d13822" />
+      </motion.svg>
+
+      {/* Subtle pointer-reactive ambient spotlight */}
+      <div aria-hidden="true" className="contact-spotlight pointer-events-none absolute inset-0" />
+
+      <div className="relative z-10 max-w-[1280px] w-full mx-auto px-6 md:px-12">
+        <div className="relative pb-6 mb-12 md:mb-16">
+          <div className="flex items-baseline justify-between gap-4">
+            <MaskReveal>
+              <h2 className="font-display font-bold text-[clamp(2.5rem,1.4rem+3.8vw,4.75rem)] leading-[0.95] tracking-[-0.042em] text-[#ffffff]">
+                Let’s talk<span className="text-[var(--color-signal)]">.</span>
+              </h2>
+            </MaskReveal>
+            <motion.div
+              initial={shouldReduce ? false : { opacity: 0, x: 10 }}
+              whileInView={{ opacity: 1, x: 0 }}
+              viewport={VIEWPORT_ONCE}
+              transition={{ duration: 0.55, delay: 0.1, ease: EASE_OUT_EXPO }}
+              className="flex items-center gap-2.5 shrink-0"
+            >
+              <span
+                aria-hidden="true"
+                className="w-1.5 h-1.5 rounded-full bg-[var(--color-signal)]"
+              />
+              <span className="font-mono text-[0.78125rem] text-[var(--color-dark-muted)] tabular-nums">
+                05
+              </span>
+            </motion.div>
+          </div>
+          <RuleDraw delay={0.08} className="absolute bottom-0 left-0 right-0 bg-white/14" />
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-14 lg:gap-16 items-start">
           <div className="lg:col-span-5">
-            <div className="flex flex-wrap items-center gap-3">
-              <a
-                href={`mailto:${PROFILE.email}`}
-                className="font-mono text-[1rem] text-[#f4f4f2] border-b border-white/30 hover:border-[var(--color-signal)] pb-1 transition-colors"
-              >
-                {PROFILE.email}
-              </a>
-              <button
-                type="button"
-                onClick={handleCopyEmail}
-                aria-label="Copy email address"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[0.75rem] font-mono text-[#c8c8c2] border border-white/20 rounded-sm hover:border-white/50 hover:text-white transition-colors cursor-pointer"
-              >
-                {copiedEmail ? <Check size={12} weight="bold" /> : <Copy size={12} />}
-                {copiedEmail ? 'Copied' : 'Copy'}
-              </button>
-            </div>
+            <TextReveal delay={0.08} y={12}>
+              <div className="flex flex-wrap items-center gap-3">
+                <a
+                  href={`mailto:${PROFILE.email}`}
+                  className="link-underline font-mono text-[1rem] text-[#f4f4f2] border-b border-white/30 hover:border-[var(--color-signal)] pb-1 transition-colors"
+                >
+                  {PROFILE.email}
+                </a>
+                <Magnetic strength={0.2}>
+                  <button
+                    type="button"
+                    data-cursor="COPY"
+                    onClick={handleCopyEmail}
+                    aria-label="Copy email address"
+                    className="relative inline-flex items-center justify-center gap-1.5 min-w-[74px] px-2.5 py-1 text-[0.75rem] font-mono text-[#c8c8c2] border border-white/20 rounded-sm hover:border-white/50 hover:text-white transition-colors cursor-pointer"
+                  >
+                    <SparkBurst trigger={sparkCount} />
+                    <AnimatePresence mode="wait" initial={false}>
+                      {copiedEmail ? (
+                        <motion.span
+                          key="copied"
+                          initial={{ opacity: 0, scale: 0.85 }}
+                          animate={{ opacity: 1, scale: 1 }}
+                          exit={{ opacity: 0, scale: 0.85 }}
+                          transition={{ duration: 0.12 }}
+                          className="inline-flex items-center gap-1.5"
+                        >
+                          <Check size={12} weight="bold" />
+                          Copied
+                        </motion.span>
+                      ) : (
+                        <motion.span
+                          key="copy"
+                          initial={{ opacity: 0, scale: 0.85 }}
+                          animate={{ opacity: 1, scale: 1 }}
+                          exit={{ opacity: 0, scale: 0.85 }}
+                          transition={{ duration: 0.12 }}
+                          className="inline-flex items-center gap-1.5"
+                        >
+                          <Copy size={12} />
+                          Copy
+                        </motion.span>
+                      )}
+                    </AnimatePresence>
+                  </button>
+                </Magnetic>
+              </div>
+            </TextReveal>
 
-            <div className="mt-8 flex items-center gap-7 text-[0.9375rem]">
-              <a
-                href={PROFILE.github}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-[#d8d8d2] hover:text-white transition-colors"
-              >
-                GitHub
-                <ArrowUpRight size={14} />
-              </a>
-              <a
-                href={PROFILE.linkedin}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-[#d8d8d2] hover:text-white transition-colors"
-              >
-                LinkedIn
-                <ArrowUpRight size={14} />
-              </a>
-            </div>
+            <TextReveal delay={0.14} y={12}>
+              <div className="mt-8 flex items-center gap-7 text-[0.9375rem]">
+                <a
+                  href={PROFILE.github}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="group inline-flex items-center gap-1 text-[#d8d8d2] hover:text-white transition-colors"
+                >
+                  <span className="link-underline">GitHub</span>
+                  <ArrowUpRight
+                    size={14}
+                    className="transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
+                  />
+                </a>
+                <a
+                  href={PROFILE.linkedin}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="group inline-flex items-center gap-1 text-[#d8d8d2] hover:text-white transition-colors"
+                >
+                  <span className="link-underline">LinkedIn</span>
+                  <ArrowUpRight
+                    size={14}
+                    className="transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
+                  />
+                </a>
+              </div>
+            </TextReveal>
           </div>
 
           <form onSubmit={handleSubmit} noValidate className="lg:col-span-7 space-y-7">
@@ -289,153 +422,198 @@ export function Contact({ onBackToTop }: ContactProps) {
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-7">
-              <div>
+              <TextReveal delay={0.1} y={12}>
                 <label htmlFor="c-name" className="block font-mono text-[0.75rem] text-[#a0a09a] mb-2">
                   Name
                 </label>
-                <input
-                  ref={nameRef}
-                  id="c-name"
-                  type="text"
-                  autoComplete="name"
-                  required
-                  value={form.name}
-                  onBlur={() => handleBlur('name')}
-                  onChange={(e) => {
-                    const v = e.target.value;
-                    setForm((p) => ({ ...p, name: v }));
-                    if (errors.name && !validateField('name', v)) {
-                      setErrors((p) => ({ ...p, name: undefined }));
-                    }
-                  }}
-                  className="w-full min-h-[46px] px-0 py-2.5 text-base text-white bg-transparent border-b border-white/25 focus:outline-none focus:border-[var(--color-signal)] transition-colors"
-                  aria-invalid={Boolean(errors.name)}
-                  aria-describedby={errors.name ? 'c-name-err' : undefined}
-                />
+                <div className="field-underline-wrap relative">
+                  <input
+                    ref={nameRef}
+                    id="c-name"
+                    type="text"
+                    autoComplete="name"
+                    required
+                    value={form.name}
+                    onBlur={() => handleBlur('name')}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setForm((p) => ({ ...p, name: v }));
+                      if (errors.name && !validateField('name', v)) {
+                        setErrors((p) => ({ ...p, name: undefined }));
+                      }
+                    }}
+                    className="field-underline-input w-full min-h-[46px] px-0 py-2.5 text-base text-white bg-transparent border-b border-white/25 focus:outline-none transition-colors"
+                    aria-invalid={Boolean(errors.name)}
+                    aria-describedby={errors.name ? 'c-name-err' : undefined}
+                  />
+                  <span aria-hidden="true" className="field-underline-bar" />
+                </div>
                 {errors.name && (
                   <p id="c-name-err" role="alert" className="mt-1.5 text-[0.8125rem] text-[#f29d93]">
                     {errors.name}
                   </p>
                 )}
-              </div>
+              </TextReveal>
 
-              <div>
+              <TextReveal delay={0.15} y={12}>
                 <label htmlFor="c-email" className="block font-mono text-[0.75rem] text-[#a0a09a] mb-2">
                   Email
                 </label>
-                <input
-                  ref={emailRef}
-                  id="c-email"
-                  type="email"
-                  autoComplete="email"
-                  autoCorrect="off"
-                  autoCapitalize="none"
-                  spellCheck={false}
-                  required
-                  value={form.email}
-                  onBlur={() => handleBlur('email')}
-                  onChange={(e) => {
-                    const v = e.target.value;
-                    setForm((p) => ({ ...p, email: v }));
-                    if (errors.email && !validateField('email', v)) {
-                      setErrors((p) => ({ ...p, email: undefined }));
-                    }
-                  }}
-                  className="w-full min-h-[46px] px-0 py-2.5 text-base text-white bg-transparent border-b border-white/25 focus:outline-none focus:border-[var(--color-signal)] transition-colors"
-                  aria-invalid={Boolean(errors.email)}
-                  aria-describedby={errors.email ? 'c-email-err' : undefined}
-                />
+                <div className="field-underline-wrap relative">
+                  <input
+                    ref={emailRef}
+                    id="c-email"
+                    type="email"
+                    autoComplete="email"
+                    autoCorrect="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    required
+                    value={form.email}
+                    onBlur={() => handleBlur('email')}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setForm((p) => ({ ...p, email: v }));
+                      if (errors.email && !validateField('email', v)) {
+                        setErrors((p) => ({ ...p, email: undefined }));
+                      }
+                    }}
+                    className="field-underline-input w-full min-h-[46px] px-0 py-2.5 text-base text-white bg-transparent border-b border-white/25 focus:outline-none transition-colors"
+                    aria-invalid={Boolean(errors.email)}
+                    aria-describedby={errors.email ? 'c-email-err' : undefined}
+                  />
+                  <span aria-hidden="true" className="field-underline-bar" />
+                </div>
                 {errors.email && (
                   <p id="c-email-err" role="alert" className="mt-1.5 text-[0.8125rem] text-[#f29d93]">
                     {errors.email}
                   </p>
                 )}
-              </div>
+              </TextReveal>
             </div>
 
-            <div>
+            <TextReveal delay={0.2} y={12}>
               <label htmlFor="c-msg" className="block font-mono text-[0.75rem] text-[#a0a09a] mb-2">
                 Message
               </label>
-              <textarea
-                ref={messageRef}
-                id="c-msg"
-                rows={4}
-                required
-                value={form.message}
-                onBlur={() => handleBlur('message')}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  setForm((p) => ({ ...p, message: v }));
-                  if (errors.message && !validateField('message', v)) {
-                    setErrors((p) => ({ ...p, message: undefined }));
-                  }
-                }}
-                className="w-full px-0 py-2.5 text-base text-white bg-transparent border-b border-white/25 focus:outline-none focus:border-[var(--color-signal)] transition-colors resize-y"
-                aria-invalid={Boolean(errors.message)}
-                aria-describedby={errors.message ? 'c-msg-err' : undefined}
-              />
+              <div className="field-underline-wrap relative">
+                <textarea
+                  ref={messageRef}
+                  id="c-msg"
+                  rows={4}
+                  required
+                  value={form.message}
+                  onBlur={() => handleBlur('message')}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setForm((p) => ({ ...p, message: v }));
+                    if (errors.message && !validateField('message', v)) {
+                      setErrors((p) => ({ ...p, message: undefined }));
+                    }
+                  }}
+                  className="field-underline-input block w-full px-0 py-2.5 text-base text-white bg-transparent border-b border-white/25 focus:outline-none transition-colors resize-y"
+                  aria-invalid={Boolean(errors.message)}
+                  aria-describedby={errors.message ? 'c-msg-err' : undefined}
+                />
+                <span aria-hidden="true" className="field-underline-bar" />
+              </div>
               {errors.message && (
                 <p id="c-msg-err" role="alert" className="mt-1.5 text-[0.8125rem] text-[#f29d93]">
                   {errors.message}
                 </p>
               )}
-            </div>
+            </TextReveal>
 
-            <div className="flex flex-wrap items-center gap-4">
-              <button
-                type="submit"
-                disabled={isSending}
-                aria-busy={isSending}
-                className="inline-flex items-center justify-center gap-2 min-h-[46px] px-7 py-2.5 text-[0.875rem] font-semibold text-[#0e0e0e] bg-[#ffffff] rounded-sm hover:bg-[var(--color-signal)] hover:text-white disabled:opacity-60 disabled:cursor-not-allowed disabled:hover:bg-[#ffffff] disabled:hover:text-[#0e0e0e] transition-colors duration-150 cursor-pointer"
-              >
-                {isSending && <CircleNotch size={16} className="animate-spin" />}
-                <span>{isSending ? 'Sending...' : 'Send message'}</span>
-              </button>
-            </div>
+            <TextReveal delay={0.24} y={12}>
+              <div className="flex flex-wrap items-center gap-4">
+                <Magnetic strength={0.2}>
+                  <button
+                    type="submit"
+                    data-cursor="SEND"
+                    disabled={isSending}
+                    aria-busy={isSending}
+                    className="btn-sweep relative inline-flex items-center justify-center gap-2 min-h-[46px] px-7 py-2.5 text-[0.875rem] font-semibold text-[#0e0e0e] bg-[#ffffff] rounded-sm overflow-hidden hover:text-white disabled:opacity-60 disabled:cursor-not-allowed disabled:hover:text-[#0e0e0e] transition-colors duration-200 cursor-pointer"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="btn-sweep-bg absolute inset-0 bg-[var(--color-signal)]"
+                    />
+                    {isSending && <CircleNotch size={16} className="relative z-10 animate-spin" />}
+                    <span className="relative z-10">{isSending ? 'Sending...' : 'Send message'}</span>
+                  </button>
+                </Magnetic>
+              </div>
+            </TextReveal>
 
-            {status.kind === 'sent' && (
-              <p
-                role="status"
-                aria-live="polite"
-                className="text-[0.875rem] text-[#b7e4c7] font-medium"
-              >
-                {status.message}
-              </p>
-            )}
-
-            {status.kind === 'error' && (
-              <p
-                role="alert"
-                className="text-[0.875rem] text-[#f29d93] leading-relaxed"
-              >
-                {status.message}{' '}
-                <a
-                  href={status.mailtoHref}
-                  className="underline underline-offset-4 text-white hover:text-[var(--color-signal)] transition-colors"
+            <AnimatePresence mode="wait">
+              {status.kind === 'sent' && (
+                <motion.p
+                  key="sent"
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -6 }}
+                  transition={{ duration: 0.3 }}
+                  role="status"
+                  aria-live="polite"
+                  className="text-[0.875rem] text-[#b7e4c7] font-medium"
                 >
-                  Open email app
-                </a>
-                .
-              </p>
-            )}
+                  {status.message}
+                </motion.p>
+              )}
+
+              {status.kind === 'error' && (
+                <motion.p
+                  key="error"
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -6 }}
+                  transition={{ duration: 0.3 }}
+                  role="alert"
+                  className="text-[0.875rem] text-[#f29d93] leading-relaxed"
+                >
+                  {status.message}{' '}
+                  <a
+                    href={status.mailtoHref}
+                    className="underline underline-offset-4 text-white hover:text-[var(--color-signal)] transition-colors"
+                  >
+                    Open email app
+                  </a>
+                  .
+                </motion.p>
+              )}
+            </AnimatePresence>
           </form>
         </div>
       </div>
 
-      <div className="max-w-[1280px] w-full mx-auto px-6 md:px-12 pt-8 mt-14 border-t border-white/12 flex flex-wrap items-center justify-between gap-4 text-[0.8125rem] font-mono text-[#969690]">
-        <p>
-          © {new Date().getFullYear()} {PROFILE.name}
-        </p>
-        <button
-          type="button"
-          onClick={onBackToTop}
-          className="inline-flex items-center gap-1.5 text-[#d4d4ce] hover:text-white transition-colors cursor-pointer"
-        >
-          <ArrowUp size={13} />
-          Top
-        </button>
+      <div className="relative z-10 max-w-[1280px] w-full mx-auto px-6 md:px-12 pt-8 mt-14 flex flex-wrap items-center justify-between gap-4 text-[0.8125rem] font-mono text-[#969690]">
+        <RuleDraw
+          delay={0.08}
+          className="absolute top-0 left-6 right-6 md:left-12 md:right-12 bg-white/12 w-auto"
+        />
+        <TextReveal delay={0.12} y={8}>
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+            <p>
+              © {new Date().getFullYear()} {PROFILE.name}
+            </p>
+            <LiveClockIST />
+          </div>
+        </TextReveal>
+        <TextReveal delay={0.16} y={8}>
+          <button
+            type="button"
+            data-cursor="TOP"
+            onClick={onBackToTop}
+            className="group inline-flex items-center gap-1.5 text-[#d4d4ce] hover:text-white transition-colors cursor-pointer"
+          >
+            <ArrowUp
+              size={13}
+              className="transition-transform duration-200 group-hover:-translate-y-0.5"
+            />
+            Top
+          </button>
+        </TextReveal>
       </div>
     </footer>
   );
-}
+});

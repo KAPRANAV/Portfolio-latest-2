@@ -11,6 +11,8 @@ import { Navbar } from './components/Navbar';
 import { Projects } from './components/Projects';
 import { SkillsEducation } from './components/SkillsEducation';
 import { StackedSection, notifyStackScroll } from './components/StackedSection';
+import { ScrollProgressRail } from './components/MotionPrimitives';
+import { LiveCursor } from './components/LiveEffects';
 
 export default function App() {
   const lenisRef = useRef<Lenis | null>(null);
@@ -19,14 +21,29 @@ export default function App() {
 
   useEffect(() => {
     const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (prefersReduced) {
-      window.addEventListener('scroll', notifyStackScroll, { passive: true });
-      return () => window.removeEventListener('scroll', notifyStackScroll);
+    const isCoarsePointer = window.matchMedia('(pointer: coarse)').matches;
+
+    // On reduced-motion or touch-first phones/tablets, use native hardware-accelerated
+    // momentum scroll with a single rAF-throttled listener (zero continuous Lenis loop overhead).
+    if (prefersReduced || isCoarsePointer) {
+      let rafId = 0;
+      const onScroll = () => {
+        if (rafId) return;
+        rafId = requestAnimationFrame(() => {
+          rafId = 0;
+          notifyStackScroll();
+        });
+      };
+      window.addEventListener('scroll', onScroll, { passive: true });
+      return () => {
+        if (rafId) cancelAnimationFrame(rafId);
+        window.removeEventListener('scroll', onScroll);
+      };
     }
 
     const lenis = new Lenis({
-      lerp: 0.072,
-      wheelMultiplier: 0.92,
+      lerp: 0.088,
+      wheelMultiplier: 1,
       smoothWheel: true,
       syncTouch: false,
     });
@@ -34,14 +51,30 @@ export default function App() {
     lenis.on('scroll', notifyStackScroll);
 
     let rafId = 0;
+    let isRunning = !document.hidden;
     const raf = (time: number) => {
+      if (!isRunning) {
+        rafId = 0;
+        return;
+      }
       lenis.raf(time);
       rafId = requestAnimationFrame(raf);
     };
-    rafId = requestAnimationFrame(raf);
+    const startRaf = () => {
+      if (!rafId && isRunning) rafId = requestAnimationFrame(raf);
+    };
+    const onVisibility = () => {
+      isRunning = !document.hidden;
+      if (isRunning) startRaf();
+    };
+
+    startRaf();
+    document.addEventListener('visibilitychange', onVisibility);
 
     return () => {
-      cancelAnimationFrame(rafId);
+      isRunning = false;
+      if (rafId) cancelAnimationFrame(rafId);
+      document.removeEventListener('visibilitychange', onVisibility);
       lenis.off('scroll', notifyStackScroll);
       lenis.destroy();
       lenisRef.current = null;
@@ -63,7 +96,7 @@ export default function App() {
     };
   }, [isLoading]);
 
-  const scrollToSection = (id: string) => {
+  const scrollToSection = useCallback((id: string) => {
     const el = document.getElementById(id);
     if (!el) return;
     if (lenisRef.current) {
@@ -74,7 +107,9 @@ export default function App() {
     } else {
       el.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
-  };
+  }, []);
+
+  const handleBackToTop = useCallback(() => scrollToSection('top'), [scrollToSection]);
 
   return (
     <MotionConfig reducedMotion="user">
@@ -83,11 +118,17 @@ export default function App() {
           {isLoading && <LoadingScreen onComplete={handleLoadComplete} />}
         </AnimatePresence>
 
+        <div aria-hidden="true" className="grain-overlay pointer-events-none fixed inset-0 z-[80]" />
+
+        <LiveCursor />
+
         <Navbar onNavigate={scrollToSection} />
+
+        <ScrollProgressRail onNavigate={scrollToSection} />
 
         <main id="main-content" tabIndex={-1} className="outline-none">
           <StackedSection id="top" zIndex={10} tone="dark" isFirst>
-            <Hero onNavigate={scrollToSection} />
+            <Hero onNavigate={scrollToSection} ready={!isLoading} />
           </StackedSection>
 
           <StackedSection id="about" zIndex={20} tone="white">
@@ -107,7 +148,7 @@ export default function App() {
           </StackedSection>
 
           <StackedSection id="contact" zIndex={60} tone="dark" isLast>
-            <Contact onBackToTop={() => scrollToSection('top')} />
+            <Contact onBackToTop={handleBackToTop} />
           </StackedSection>
         </main>
 
