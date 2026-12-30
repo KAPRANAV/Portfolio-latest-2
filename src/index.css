@@ -89,22 +89,21 @@
   border-radius: 2px;
 }
 
-/* Unified monochrome architectural surfaces across all stacked sheets */
+/* Unified monochrome architectural dark surface across the entire portfolio */
 .surface-dark {
   background-color: #0f0f0f;
   background-image:
-    radial-gradient(60% 45% at 50% 0%, rgba(255, 255, 255, 0.09) 0%, rgba(15, 15, 15, 0) 72%),
     repeating-linear-gradient(
       90deg,
-      rgba(255, 255, 255, 0.036) 0px,
-      rgba(255, 255, 255, 0.036) 1px,
+      rgba(255, 255, 255, 0.034) 0px,
+      rgba(255, 255, 255, 0.034) 1px,
       transparent 1px,
       transparent 72px
     ),
     repeating-linear-gradient(
       0deg,
-      rgba(255, 255, 255, 0.036) 0px,
-      rgba(255, 255, 255, 0.036) 1px,
+      rgba(255, 255, 255, 0.034) 0px,
+      rgba(255, 255, 255, 0.034) 1px,
       transparent 1px,
       transparent 72px
     );
@@ -113,60 +112,20 @@
 .hero-surface {
   background-color: #0f0f0f;
   background-image:
-    radial-gradient(56% 48% at 50% 0%, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.06) 44%, rgba(15, 15, 15, 0) 78%),
-    radial-gradient(40% 52% at 16% 14%, rgba(220, 220, 214, 0.14) 0%, rgba(15, 15, 15, 0) 70%),
-    radial-gradient(38% 50% at 86% 18%, rgba(200, 200, 195, 0.13) 0%, rgba(15, 15, 15, 0) 72%),
+    radial-gradient(56% 52% at 50% 0%, rgba(255, 255, 255, 0.2) 0%, rgba(255, 255, 255, 0.055) 42%, rgba(15, 15, 15, 0) 76%),
+    radial-gradient(40% 52% at 16% 14%, rgba(220, 220, 214, 0.12) 0%, rgba(15, 15, 15, 0) 70%),
+    radial-gradient(38% 50% at 86% 18%, rgba(200, 200, 195, 0.11) 0%, rgba(15, 15, 15, 0) 72%),
     repeating-linear-gradient(
       90deg,
-      rgba(255, 255, 255, 0.055) 0px,
-      rgba(255, 255, 255, 0.055) 1px,
+      rgba(255, 255, 255, 0.034) 0px,
+      rgba(255, 255, 255, 0.034) 1px,
       transparent 1px,
       transparent 72px
     ),
     repeating-linear-gradient(
       0deg,
-      rgba(255, 255, 255, 0.055) 0px,
-      rgba(255, 255, 255, 0.055) 1px,
-      transparent 1px,
-      transparent 72px
-    );
-}
-
-.surface-light {
-  background-color: #f9f9f7;
-  background-image:
-    radial-gradient(65% 48% at 50% 0%, rgba(255, 255, 255, 0.95) 0%, rgba(249, 249, 247, 0) 75%),
-    repeating-linear-gradient(
-      90deg,
-      rgba(15, 15, 15, 0.028) 0px,
-      rgba(15, 15, 15, 0.028) 1px,
-      transparent 1px,
-      transparent 72px
-    ),
-    repeating-linear-gradient(
-      0deg,
-      rgba(15, 15, 15, 0.028) 0px,
-      rgba(15, 15, 15, 0.028) 1px,
-      transparent 1px,
-      transparent 72px
-    );
-}
-
-.surface-stone {
-  background-color: #ecece8;
-  background-image:
-    radial-gradient(62% 48% at 50% 0%, rgba(255, 255, 255, 0.55) 0%, rgba(236, 236, 232, 0) 74%),
-    repeating-linear-gradient(
-      90deg,
-      rgba(15, 15, 15, 0.036) 0px,
-      rgba(15, 15, 15, 0.036) 1px,
-      transparent 1px,
-      transparent 72px
-    ),
-    repeating-linear-gradient(
-      0deg,
-      rgba(15, 15, 15, 0.036) 0px,
-      rgba(15, 15, 15, 0.036) 1px,
+      rgba(255, 255, 255, 0.034) 0px,
+      rgba(255, 255, 255, 0.034) 1px,
       transparent 1px,
       transparent 72px
     );
@@ -268,13 +227,6 @@
   }
 }
 
-/* Smooth GPU-composited stacking sheet */
-.stack-sheet {
-  transform-origin: 50% 0%;
-  backface-visibility: hidden;
-  -webkit-backface-visibility: hidden;
-}
-
 /* Slim monochrome custom scrollbar matching the dark architectural canvas */
 html::-webkit-scrollbar,
 body::-webkit-scrollbar {
@@ -317,7 +269,7 @@ body::-webkit-scrollbar-button {
   }
 }
 
-/* Tactile monochrome film grain overlay (desktop fine pointers only — avoids full-screen mobile compositing cost) */
+/* Tactile monochrome film grain overlay (desktop fine pointers only) */
 .grain-overlay {
   display: none;
 }
@@ -325,38 +277,10 @@ body::-webkit-scrollbar-button {
 @media (hover: hover) and (pointer: fine) and (min-width: 1024px) {
   .grain-overlay {
     display: block;
-    opacity: 0.028;
+    opacity: 0.025;
     background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 180 180' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
     background-repeat: repeat;
     background-size: 160px 160px;
-  }
-}
-
-/* Loading screen orbital ring & soft drifting light beam */
-@keyframes loader-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@keyframes loader-beam-drift {
-  0%,
-  100% {
-    transform: translate(-50%, 0) rotate(-3deg) scaleX(1);
-    opacity: 0.55;
-  }
-  50% {
-    transform: translate(-46%, 10px) rotate(1deg) scaleX(1.08);
-    opacity: 0.9;
-  }
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .loader-ring-spin {
-    animation: loader-spin 1.15s linear infinite;
-  }
-  .loader-beam {
-    animation: loader-beam-drift 4.5s ease-in-out infinite;
   }
 }
 
@@ -405,7 +329,7 @@ body::-webkit-scrollbar-button {
   }
 }
 
-/* Editorial signal-red curtain sweep button hover */
+/* Editorial signal-red curtain sweep button hover (used by Hero CTA) */
 .btn-sweep .btn-sweep-bg {
   transform: translateY(102%);
   transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
@@ -416,7 +340,7 @@ body::-webkit-scrollbar-button {
   transform: translateY(0%);
 }
 
-/* Crisp sliding link underline */
+/* Crisp sliding link underline (used by Hero links) */
 .link-underline {
   position: relative;
 }
@@ -440,68 +364,6 @@ body::-webkit-scrollbar-button {
   transform-origin: left center;
 }
 
-/* Projects: pointer-tracking subtle spotlight & red accent edge bar */
-.project-row .project-spotlight {
-  opacity: 0;
-  background: radial-gradient(
-    520px circle at var(--mx, 50%) var(--my, 50%),
-    rgba(255, 255, 255, 0.055) 0%,
-    rgba(209, 56, 34, 0.04) 38%,
-    transparent 70%
-  );
-  transition: opacity 0.35s ease;
-}
-
-.project-row .project-accent-bar {
-  transform: scaleY(0);
-  transform-origin: top center;
-  transition: transform 0.42s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .project-row:hover .project-spotlight {
-    opacity: 1;
-  }
-  .project-row:hover .project-accent-bar {
-    transform: scaleY(1);
-  }
-  .project-row:hover .project-index {
-    color: rgba(255, 255, 255, 0.42);
-  }
-  .project-row:hover .project-shift {
-    transform: translateX(6px);
-  }
-  .project-row:hover .project-top-trace {
-    transform: translateX(0%);
-    opacity: 1;
-  }
-  .project-row:hover .project-crosshair {
-    transform: rotate(90deg) scale(1.25);
-  }
-  .contact-surface:hover .contact-spotlight {
-    opacity: 1;
-  }
-  .exp-row:hover .exp-sheen {
-    opacity: 1;
-    transform: translateX(0%);
-  }
-  .skill-group-row:hover .skill-row-bar {
-    transform: scaleX(1);
-  }
-}
-
-/* Contact footer subtle ambient spotlight */
-.contact-surface .contact-spotlight {
-  opacity: 0;
-  background: radial-gradient(
-    640px circle at var(--cx, 50%) var(--cy, 50%),
-    rgba(209, 56, 34, 0.075) 0%,
-    rgba(255, 255, 255, 0.03) 34%,
-    transparent 72%
-  );
-  transition: opacity 0.45s ease;
-}
-
 /* Contact form animated underline on focus */
 .field-underline-wrap .field-underline-bar {
   position: absolute;
@@ -520,99 +382,55 @@ body::-webkit-scrollbar-button {
   transform: scaleX(1);
 }
 
-/* Native CSS Scroll-Driven subtle scale enhancement on project indices (progressive enhancement) */
-@media (prefers-reduced-motion: no-preference) {
-  @supports ((animation-timeline: view()) and (animation-range: entry)) {
-    @keyframes index-depth-entry {
-      from {
-        transform: translateY(14px) scale(0.96);
-      }
-      to {
-        transform: translateY(0) scale(1);
-      }
-    }
-
-    .project-index {
-      animation: index-depth-entry auto linear both;
-      animation-timeline: view();
-      animation-range: entry 0% cover 32%;
-    }
-  }
+/* Hide scrollbar on horizontal touch carousels while preserving scroll */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
 }
 
-/* Live Ambient Effects (About -> Contact) */
-@keyframes orbit-reverse {
-  to {
-    transform: translateX(-50%) rotate(-360deg);
-  }
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
-@keyframes sonar-expand {
+/* Loading screen skeleton-style shiny glazing shimmer (clipped inside letterforms) */
+@keyframes loader-glaze-bg {
   0% {
-    transform: scale(0.9);
-    opacity: 0.78;
+    background-position: 180% 50%;
   }
   100% {
-    transform: scale(2.8);
-    opacity: 0;
+    background-position: -80% 50%;
   }
 }
 
-@keyframes marquee-scroll {
-  from {
-    transform: translateX(0);
+@keyframes loader-glaze-sweep {
+  0% {
+    transform: translate3d(-120%, 0, 0);
   }
-  to {
-    transform: translateX(-50%);
-  }
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .orbit-slow-reverse {
-    animation: orbit-reverse 34s linear infinite;
-  }
-  .sonar-ping {
-    animation: sonar-expand 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
-  }
-  .sonar-ping-sm {
-    animation: sonar-expand 1.9s cubic-bezier(0.22, 1, 0.36, 1) infinite;
-  }
-  .skill-marquee-track {
-    animation: marquee-scroll 28s linear infinite;
-  }
-  .skill-marquee-track:hover,
-  .skill-marquee-track.is-paused {
-    animation-play-state: paused;
+  100% {
+    transform: translate3d(320%, 0, 0);
   }
 }
 
-.project-row .project-top-trace {
+.loader-glaze-text {
+  background-image: linear-gradient(
+    105deg,
+    transparent 34%,
+    rgba(255, 255, 255, 0.96) 50%,
+    transparent 66%
+  );
+  background-size: 260% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: loader-glaze-bg 1.45s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+}
+
+.loader-bar-glaze {
   background: linear-gradient(
     90deg,
     transparent 0%,
-    rgba(209, 56, 34, 0.75) 50%,
+    rgba(255, 255, 255, 0.9) 50%,
     transparent 100%
   );
-  transform: translateX(-100%);
-  opacity: 0;
-  transition: transform 0.65s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.3s ease;
-}
-
-.exp-row .exp-sheen {
-  opacity: 0;
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    rgba(15, 15, 15, 0.03) 45%,
-    rgba(209, 56, 34, 0.04) 55%,
-    transparent 100%
-  );
-  transform: translateX(-12%);
-  transition: opacity 0.35s ease, transform 0.65s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.skill-group-row .skill-row-bar {
-  transform: scaleX(0);
-  transform-origin: left center;
-  transition: transform 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: loader-glaze-sweep 1.25s cubic-bezier(0.37, 0, 0.63, 1) infinite;
 }

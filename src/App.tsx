@@ -10,9 +10,7 @@ import { LoadingScreen } from './components/LoadingScreen';
 import { Navbar } from './components/Navbar';
 import { Projects } from './components/Projects';
 import { SkillsEducation } from './components/SkillsEducation';
-import { StackedSection, notifyStackScroll } from './components/StackedSection';
 import { ScrollProgressRail } from './components/MotionPrimitives';
-import { LiveCursor } from './components/LiveEffects';
 
 export default function App() {
   const lenisRef = useRef<Lenis | null>(null);
@@ -23,23 +21,8 @@ export default function App() {
     const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const isCoarsePointer = window.matchMedia('(pointer: coarse)').matches;
 
-    // On reduced-motion or touch-first phones/tablets, use native hardware-accelerated
-    // momentum scroll with a single rAF-throttled listener (zero continuous Lenis loop overhead).
-    if (prefersReduced || isCoarsePointer) {
-      let rafId = 0;
-      const onScroll = () => {
-        if (rafId) return;
-        rafId = requestAnimationFrame(() => {
-          rafId = 0;
-          notifyStackScroll();
-        });
-      };
-      window.addEventListener('scroll', onScroll, { passive: true });
-      return () => {
-        if (rafId) cancelAnimationFrame(rafId);
-        window.removeEventListener('scroll', onScroll);
-      };
-    }
+    // Native hardware-accelerated momentum scroll on touch & reduced-motion devices
+    if (prefersReduced || isCoarsePointer) return;
 
     const lenis = new Lenis({
       lerp: 0.088,
@@ -48,7 +31,6 @@ export default function App() {
       syncTouch: false,
     });
     lenisRef.current = lenis;
-    lenis.on('scroll', notifyStackScroll);
 
     let rafId = 0;
     let isRunning = !document.hidden;
@@ -75,7 +57,6 @@ export default function App() {
       isRunning = false;
       if (rafId) cancelAnimationFrame(rafId);
       document.removeEventListener('visibilitychange', onVisibility);
-      lenis.off('scroll', notifyStackScroll);
       lenis.destroy();
       lenisRef.current = null;
     };
@@ -89,7 +70,6 @@ export default function App() {
     } else {
       root.style.overflow = '';
       lenisRef.current?.start();
-      notifyStackScroll();
     }
     return () => {
       root.style.overflow = '';
@@ -101,7 +81,7 @@ export default function App() {
     if (!el) return;
     if (lenisRef.current) {
       lenisRef.current.scrollTo(el, {
-        duration: 1.25,
+        duration: 1.15,
         easing: (t) => 1 - Math.pow(1 - t, 4),
       });
     } else {
@@ -113,43 +93,41 @@ export default function App() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="min-h-screen bg-[var(--color-gallery)] text-[var(--color-ink)]">
+      <div className="min-h-screen surface-dark text-[#f4f4f2]">
         <AnimatePresence>
           {isLoading && <LoadingScreen onComplete={handleLoadComplete} />}
         </AnimatePresence>
 
         <div aria-hidden="true" className="grain-overlay pointer-events-none fixed inset-0 z-[80]" />
 
-        <LiveCursor />
-
         <Navbar onNavigate={scrollToSection} />
 
         <ScrollProgressRail onNavigate={scrollToSection} />
 
         <main id="main-content" tabIndex={-1} className="outline-none">
-          <StackedSection id="top" zIndex={10} tone="dark" isFirst>
+          <div id="top" className="scroll-mt-0">
             <Hero onNavigate={scrollToSection} ready={!isLoading} />
-          </StackedSection>
+          </div>
 
-          <StackedSection id="about" zIndex={20} tone="white">
+          <div id="about" className="scroll-mt-0">
             <About />
-          </StackedSection>
+          </div>
 
-          <StackedSection id="work" zIndex={30} tone="dark">
+          <div id="work" className="scroll-mt-0">
             <Projects />
-          </StackedSection>
+          </div>
 
-          <StackedSection id="experience" zIndex={40} tone="stone">
+          <div id="experience" className="scroll-mt-0">
             <Experience />
-          </StackedSection>
+          </div>
 
-          <StackedSection id="skills" zIndex={50} tone="white">
+          <div id="skills" className="scroll-mt-0">
             <SkillsEducation />
-          </StackedSection>
+          </div>
 
-          <StackedSection id="contact" zIndex={60} tone="dark" isLast>
+          <div id="contact" className="scroll-mt-0">
             <Contact onBackToTop={handleBackToTop} />
-          </StackedSection>
+          </div>
         </main>
 
         <Toaster

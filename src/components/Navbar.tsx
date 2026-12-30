@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import { useEffect, useRef, useState, type PointerEvent } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { List, X } from '@phosphor-icons/react';
 import { PROFILE } from '../data/portfolio';
@@ -37,51 +37,57 @@ export function Navbar({ onNavigate }: NavbarProps) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [menuOpen]);
 
-  const handlePointerMove = (e: MouseEvent<HTMLDivElement>) => {
+  const handlePointerMove = (e: PointerEvent<HTMLDivElement>) => {
     if (shouldReduce || !pillRef.current) return;
     const rect = pillRef.current.getBoundingClientRect();
     const nx = (e.clientX - rect.left) / rect.width;
+    const ny = (e.clientY - rect.top) / rect.height;
     const now = performance.now();
     const prev = lastPointerRef.current;
 
-    if (prev && now - prev.t > 12) {
-      const dx = e.clientX - prev.x;
-      const dy = e.clientY - prev.y;
-      const speed = Math.min(4.8, Math.hypot(dx, dy) * 0.13);
-      if (speed > 0.25) {
-        const direction = dy >= 0 ? 1 : -1;
-        waterRef.current?.splash(nx, speed * direction * 0.72, 5);
-        // Push a slight traveling bow crest ahead of horizontal swipe
-        if (Math.abs(dx) > 4) {
-          const lead = nx + (dx > 0 ? 0.045 : -0.045);
-          waterRef.current?.splash(lead, -Math.min(2.6, Math.abs(dx) * 0.08), 4);
-        }
-      }
+    waterRef.current?.setPointer(nx, ny);
+
+    if (prev && now - prev.t > 10) {
+      const dt = Math.max(8, now - prev.t) / 16;
+      const vxNorm = (e.clientX - prev.x) / (dt * 18);
+      const vyNorm = (e.clientY - prev.y) / (dt * 18);
+      waterRef.current?.wake(nx, vxNorm, vyNorm);
       lastPointerRef.current = { x: e.clientX, y: e.clientY, t: now };
     } else if (!prev) {
-      waterRef.current?.splash(nx, 2.4, 5);
+      waterRef.current?.splash(nx, 2.0, 5);
       lastPointerRef.current = { x: e.clientX, y: e.clientY, t: now };
     }
   };
 
-  const handlePointerDown = (e: MouseEvent<HTMLDivElement>) => {
+  const handlePointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if (shouldReduce || !pillRef.current) return;
     const rect = pillRef.current.getBoundingClientRect();
     const nx = (e.clientX - rect.left) / rect.width;
-    waterRef.current?.splash(nx, 4.2, 5);
+    const ny = (e.clientY - rect.top) / rect.height;
+    waterRef.current?.setPointer(nx, ny);
+    waterRef.current?.splash(nx, 4.6, 5);
   };
 
   const handlePointerLeave = () => {
     setHoveredId(null);
     lastPointerRef.current = null;
+    waterRef.current?.setPointer(null, null);
+    waterRef.current?.setDipBox(null, null);
   };
 
-  const handleLinkEnter = (id: string, e: MouseEvent<HTMLAnchorElement>) => {
+  const handleLinkEnter = (id: string, e: PointerEvent<HTMLAnchorElement>) => {
     setHoveredId(id);
     if (shouldReduce || !pillRef.current) return;
     const pillRect = pillRef.current.getBoundingClientRect();
-    const nx = (e.clientX - pillRect.left) / pillRect.width;
-    waterRef.current?.splash(nx, 2.4, 4);
+    const linkRect = e.currentTarget.getBoundingClientRect();
+    const leftNorm = (linkRect.left - pillRect.left) / pillRect.width;
+    const rightNorm = (linkRect.right - pillRect.left) / pillRect.width;
+    waterRef.current?.setDipBox(leftNorm, rightNorm);
+  };
+
+  const handleLinkLeave = () => {
+    if (shouldReduce) return;
+    waterRef.current?.setDipBox(null, null);
   };
 
   const handleClick = (id: string) => {
@@ -98,15 +104,17 @@ export function Navbar({ onNavigate }: NavbarProps) {
       <div className="max-w-[1280px] mx-auto flex justify-center">
         <div
           ref={pillRef}
-          onMouseMove={handlePointerMove}
-          onMouseDown={handlePointerDown}
-          onMouseLeave={handlePointerLeave}
+          onPointerMove={handlePointerMove}
+          onPointerDown={handlePointerDown}
+          onPointerLeave={handlePointerLeave}
           className="liquid-glass pointer-events-auto w-full md:w-auto min-w-0 md:min-w-[612px] h-14 px-4 sm:px-5 rounded-full flex items-center justify-between gap-6 md:gap-10"
         >
           <LiquidWaterCanvas ref={waterRef} />
 
           <a
             href="#top"
+            onPointerEnter={(e) => handleLinkEnter('brand', e)}
+            onPointerLeave={handleLinkLeave}
             onClick={(e) => {
               e.preventDefault();
               handleClick('top');
@@ -123,7 +131,8 @@ export function Navbar({ onNavigate }: NavbarProps) {
                 <a
                   key={link.id}
                   href={`#${link.id}`}
-                  onMouseEnter={(e) => handleLinkEnter(link.id, e)}
+                  onPointerEnter={(e) => handleLinkEnter(link.id, e)}
+                  onPointerLeave={handleLinkLeave}
                   onFocus={() => setHoveredId(link.id)}
                   onBlur={() => setHoveredId(null)}
                   onClick={(e) => {

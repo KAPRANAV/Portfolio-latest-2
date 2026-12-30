@@ -6,10 +6,14 @@ interface LoadingScreenProps {
   onComplete: () => void;
 }
 
-const MIN_DURATION_MS = 1250;
-const HOLD_AT_100_MS = 240;
-const WORDMARK = 'PORTFOLIO'.split('');
+const MIN_DURATION_MS = 1050;
+const HOLD_AT_100_MS = 180;
 
+/**
+ * Minimal editorial preloader: refined small LOADING wordmark with a crisp
+ * left-to-right ink fill and a subtle skeleton-style glazing shimmer sweep,
+ * paired with a hairline progress rule and quiet tabular counter.
+ */
 export function LoadingScreen({ onComplete }: LoadingScreenProps) {
   const shouldReduce = useReducedMotion();
   const [progress, setProgress] = useState(0);
@@ -19,7 +23,7 @@ export function LoadingScreen({ onComplete }: LoadingScreenProps) {
     if (shouldReduce) {
       setProgress(100);
       setIsReady(true);
-      const id = window.setTimeout(onComplete, 160);
+      const id = window.setTimeout(onComplete, 120);
       return () => window.clearTimeout(id);
     }
 
@@ -33,7 +37,6 @@ export function LoadingScreen({ onComplete }: LoadingScreenProps) {
     const markFonts = () => {
       fontsLoaded = true;
     };
-
     const onWindowLoad = () => {
       assetsLoaded = true;
     };
@@ -48,24 +51,21 @@ export function LoadingScreen({ onComplete }: LoadingScreenProps) {
       window.addEventListener('load', onWindowLoad, { once: true });
     }
 
-    // Safety cap so a slow external font request never traps the visitor
     const fallbackTimer = window.setTimeout(() => {
       assetsLoaded = true;
       fontsLoaded = true;
-    }, 2600);
+    }, 2400);
 
     const tick = (now: number) => {
       if (cancelled) return;
-      const elapsed = now - startTime;
-      const timeRatio = Math.min(1, elapsed / MIN_DURATION_MS);
-      const easedTime = 1 - Math.pow(1 - timeRatio, 2.5);
-      const readyToFinish = assetsLoaded && fontsLoaded;
-      const target = readyToFinish ? easedTime * 100 : Math.min(92, easedTime * 92);
-      const rounded = Math.round(target);
+      const timeRatio = Math.min(1, (now - startTime) / MIN_DURATION_MS);
+      const eased = 1 - Math.pow(1 - timeRatio, 2.3);
+      const ready = assetsLoaded && fontsLoaded;
+      const next = Math.round(ready ? eased * 100 : Math.min(92, eased * 92));
 
-      setProgress((prev) => (rounded > prev ? rounded : prev));
+      setProgress((prev) => (next > prev ? next : prev));
 
-      if (readyToFinish && timeRatio >= 1) {
+      if (ready && timeRatio >= 1) {
         setProgress(100);
         setIsReady(true);
         finishTimer = window.setTimeout(() => {
@@ -88,8 +88,7 @@ export function LoadingScreen({ onComplete }: LoadingScreenProps) {
     };
   }, [onComplete, shouldReduce]);
 
-  const padded = String(progress).padStart(3, '0');
-  const ratio = progress / 100;
+  const clipRight = 100 - progress;
 
   return (
     <motion.div
@@ -99,162 +98,74 @@ export function LoadingScreen({ onComplete }: LoadingScreenProps) {
       initial={{ y: 0, opacity: 1 }}
       exit={
         shouldReduce
-          ? { opacity: 0, transition: { duration: 0.25, ease: 'easeOut' } }
-          : { y: '-100%', transition: { duration: 0.78, ease: EASE_CURTAIN } }
+          ? { opacity: 0, transition: { duration: 0.2, ease: 'easeOut' } }
+          : { y: '-100%', transition: { duration: 0.72, ease: EASE_CURTAIN } }
       }
-      className="hero-surface fixed inset-0 z-[100] flex flex-col justify-between px-6 md:px-12 py-8 md:py-10 text-[#f4f4f2] overflow-hidden select-none will-change-transform"
+      className="fixed inset-0 z-[100] flex flex-col justify-between bg-[#0f0f0f] px-6 md:px-12 py-8 md:py-10 text-[#f4f4f2] select-none will-change-transform"
     >
-      {/* Subtle rotating ambient sweep light */}
-      {!shouldReduce && (
+      <div aria-hidden="true" className="h-4" />
+
+      {/* Refined smaller LOADING wordmark with skeleton glazing shimmer */}
+      <div className="max-w-[1280px] w-full mx-auto flex flex-col items-center">
         <motion.div
-          aria-hidden="true"
-          initial={{ opacity: 0, scale: 0.9 }}
-          animate={{ opacity: 1, scale: 1 }}
-          transition={{ duration: 1.1, ease: EASE_OUT_EXPO }}
-          className="pointer-events-none absolute -top-24 left-1/2 -translate-x-1/2 w-[920px] h-[340px] rounded-full bg-gradient-to-r from-white/0 via-white/14 to-white/0 blur-3xl loader-beam"
-        />
-      )}
-
-      {/* Corner registration crosshairs */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-4 md:inset-6"
-      >
-        <span className="absolute top-0 left-0 w-3 h-3 border-t border-l border-white/25" />
-        <span className="absolute top-0 right-0 w-3 h-3 border-t border-r border-white/25" />
-        <span className="absolute bottom-0 left-0 w-3 h-3 border-b border-l border-white/25" />
-        <span className="absolute bottom-0 right-0 w-3 h-3 border-b border-r border-white/25" />
-      </div>
-
-      {/* Top minimal hairline rail (no role, no location) */}
-      <div className="relative z-10 max-w-[1280px] w-full mx-auto">
-        <div className="flex items-center justify-between pb-4 font-mono text-[0.72rem] tracking-[0.14em] uppercase text-[#a8a8a2]">
-          <motion.span
-            initial={shouldReduce ? false : { opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.55, ease: EASE_OUT_EXPO }}
+          initial={shouldReduce ? false : { opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={shouldReduce ? undefined : { opacity: 0, y: -14, transition: { duration: 0.28, ease: EASE_OUT_EXPO } }}
+          transition={{ duration: 0.52, ease: EASE_OUT_EXPO }}
+          className="relative inline-block overflow-hidden"
+        >
+          {/* Base muted ghost text */}
+          <span
+            aria-hidden="true"
+            className="block font-display font-semibold uppercase text-[clamp(1.25rem,2.4vw,2.1rem)] leading-none tracking-[0.26em] pl-[0.26em] text-white/18 whitespace-nowrap"
           >
-            K A P
-          </motion.span>
-          <motion.span
-            initial={shouldReduce ? false : { opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.55, delay: 0.08, ease: EASE_OUT_EXPO }}
-            className="tabular-nums"
-          >
-            MMXXVI
-          </motion.span>
-        </div>
-        <motion.div
-          aria-hidden="true"
-          initial={shouldReduce ? false : { scaleX: 0 }}
-          animate={{ scaleX: 1 }}
-          transition={{ duration: 0.9, ease: EASE_OUT_EXPO }}
-          className="h-px w-full bg-white/15 origin-left"
-        />
-      </div>
-
-      {/* Center staggered wordmark + orbital indicator + dual-layer progress rail */}
-      <div className="relative z-10 max-w-[1280px] w-full mx-auto my-auto">
-        <div className="flex items-center gap-3 mb-6 font-mono text-[0.75rem] uppercase tracking-[0.12em] text-[#b4b4ae]">
-          <span className="relative inline-flex items-center justify-center w-4 h-4 shrink-0" aria-hidden="true">
-            <span
-              className={`absolute inset-0 rounded-full border border-white/20 ${
-                !shouldReduce && !isReady ? 'loader-ring-spin' : ''
-              }`}
-              style={{ borderTopColor: 'var(--color-signal)' }}
-            />
-            <span className="w-1.5 h-1.5 rounded-full bg-[var(--color-signal)]" />
+            Loading
           </span>
-          <motion.span
-            key={isReady ? 'ready' : 'loading'}
-            initial={shouldReduce ? false : { opacity: 0, y: 5 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.35, ease: EASE_OUT_EXPO }}
+
+          {/* Crisp ink fill sweeping smoothly left-to-right with progress */}
+          <span
+            style={{ clipPath: `inset(0 ${clipRight}% 0 0)` }}
+            className="block absolute inset-0 font-display font-semibold uppercase text-[clamp(1.25rem,2.4vw,2.1rem)] leading-none tracking-[0.26em] pl-[0.26em] text-white/90 whitespace-nowrap will-change-[clip-path]"
           >
-            {isReady ? 'Ready' : 'Loading'}
-          </motion.span>
-        </div>
+            Loading
+          </span>
 
-        <div className="overflow-hidden" aria-label="Portfolio">
-          <div className="flex items-baseline flex-nowrap font-display font-bold uppercase text-[clamp(2.85rem,1.2rem+7.6vw,7.5rem)] leading-[0.9] tracking-[-0.048em] text-[#ffffff]">
-            {WORDMARK.map((char, i) => (
-              <motion.span
-                key={`${char}-${i}`}
-                aria-hidden="true"
-                initial={shouldReduce ? false : { y: '115%', opacity: 0, rotate: 2 }}
-                animate={{ y: '0%', opacity: 1, rotate: 0 }}
-                transition={{
-                  duration: 0.68,
-                  delay: 0.05 + i * 0.038,
-                  ease: EASE_OUT_EXPO,
-                }}
-                className="inline-block will-change-transform"
-              >
-                {char}
-              </motion.span>
-            ))}
-          </div>
-        </div>
+          {/* Shiny glazing / skeleton shimmer clipped strictly to the letterforms */}
+          {!shouldReduce && (
+            <span
+              aria-hidden="true"
+              className="loader-glaze-text pointer-events-none block absolute inset-0 font-display font-semibold uppercase text-[clamp(1.25rem,2.4vw,2.1rem)] leading-none tracking-[0.26em] pl-[0.26em] whitespace-nowrap"
+            >
+              Loading
+            </span>
+          )}
+        </motion.div>
+      </div>
 
-        {/* Dual-track progress bar: subtle white lead + signal-red fill */}
+      {/* Bottom hairline rule with subtle glaze glint + quiet percentage */}
+      <motion.div
+        exit={shouldReduce ? undefined : { opacity: 0, transition: { duration: 0.24 } }}
+        className="max-w-[1280px] w-full mx-auto"
+      >
         <div
           aria-hidden="true"
-          className="relative mt-9 md:mt-11 w-full h-[2px] bg-white/12 overflow-hidden"
+          className="relative w-full h-px bg-white/12 overflow-hidden"
         >
           <div
-            style={{ transform: `scaleX(${Math.min(1, ratio + 0.045)})` }}
-            className="absolute inset-0 origin-left bg-white/30 transition-transform duration-150 will-change-transform"
+            style={{ transform: `scaleX(${progress / 100})` }}
+            className="absolute inset-0 origin-left bg-white/80 will-change-transform"
           />
-          <div
-            style={{ transform: `scaleX(${ratio})` }}
-            className="absolute inset-0 origin-left bg-[var(--color-signal)] will-change-transform"
-          />
+          {!shouldReduce && (
+            <span className="loader-bar-glaze pointer-events-none absolute inset-y-0 left-0 w-1/3" />
+          )}
         </div>
-
-        {/* Dynamic tick markers under progress bar */}
-        <div aria-hidden="true" className="mt-2.5 flex items-center justify-between font-mono text-[0.65rem] text-white/30 tabular-nums">
-          {[0, 25, 50, 75, 100].map((mark) => (
-            <span
-              key={mark}
-              className={progress >= mark ? 'text-white/75 transition-colors duration-200' : ''}
-            >
-              {String(mark).padStart(3, '0')}
-            </span>
-          ))}
-        </div>
-      </div>
-
-      {/* Bottom index + tabular rolling counter */}
-      <div className="relative z-10 max-w-[1280px] w-full mx-auto">
-        <motion.div
-          aria-hidden="true"
-          initial={shouldReduce ? false : { scaleX: 0 }}
-          animate={{ scaleX: 1 }}
-          transition={{ duration: 0.9, delay: 0.1, ease: EASE_OUT_EXPO }}
-          className="h-px w-full bg-white/15 origin-right mb-5"
-        />
-        <div className="flex items-end justify-between gap-6">
-          <span className="font-mono text-[0.75rem] text-[#8f8f88] tabular-nums tracking-[0.06em]">
-            00 / 05
+        <div className="mt-3 flex items-center justify-end font-mono text-[0.75rem] text-[#8f8f88] tabular-nums">
+          <span className={progress === 100 ? 'text-white transition-colors duration-200' : ''}>
+            {String(progress).padStart(2, '0')}
           </span>
-          <div className="flex items-baseline gap-1 font-display font-bold leading-none tracking-[-0.045em] text-[#ffffff] tabular-nums">
-            <span className="text-[clamp(2.75rem,1.8rem+3.8vw,4.75rem)]">{padded}</span>
-            <span className="font-mono text-[1rem] md:text-[1.125rem] font-normal text-[var(--color-signal)]">
-              %
-            </span>
-          </div>
+          <span className="ml-0.5 text-[var(--color-signal)]">%</span>
         </div>
-      </div>
-
-      {/* Signal-red trailing shutter line along bottom edge during curtain exit */}
-      <motion.div
-        aria-hidden="true"
-        initial={{ scaleX: 0 }}
-        animate={{ scaleX: isReady ? 1 : ratio }}
-        transition={{ duration: 0.25, ease: 'easeOut' }}
-        className="absolute bottom-0 left-0 right-0 h-[3px] origin-left bg-[var(--color-signal)]"
-      />
+      </motion.div>
     </motion.div>
   );
 }

@@ -138,28 +138,52 @@ interface SectionHeaderProps {
   index: string;
   tone: 'dark' | 'light';
   className?: string;
+  parallax?: boolean;
 }
 
-export function SectionHeader({ title, index, tone, className }: SectionHeaderProps) {
+export function SectionHeader({
+  title,
+  index,
+  tone,
+  className,
+  parallax = false,
+}: SectionHeaderProps) {
+  const headerRef = useRef<HTMLDivElement>(null);
   const shouldReduce = useReducedMotion();
   const isDark = tone === 'dark';
 
+  const { scrollYProgress } = useScroll({
+    target: headerRef,
+    offset: ['start end', 'end start'],
+  });
+  const titleX = useTransform(scrollYProgress, [0, 1], [-18, 22]);
+  const titleY = useTransform(scrollYProgress, [0, 1], [16, -14]);
+  const indexY = useTransform(scrollYProgress, [0, 1], [-10, 14]);
+
+  const useHeadingParallax = parallax && !shouldReduce;
+
   return (
-    <div className={cn('relative pb-6', className)}>
+    <div ref={headerRef} className={cn('relative pb-6', className)}>
       <div className="flex items-baseline justify-between gap-4">
-        <MaskReveal>
-          <h2
-            className={cn(
-              'font-display font-bold tracking-[-0.038em] leading-[1.02]',
-              'text-[clamp(2rem,1.4rem+2.2vw,3.35rem)]',
-              isDark ? 'text-[#f4f4f2]' : 'text-[var(--color-ink)]'
-            )}
-          >
-            {title}
-          </h2>
-        </MaskReveal>
+        <motion.div
+          style={useHeadingParallax ? { x: titleX, y: titleY } : undefined}
+          className={useHeadingParallax ? 'will-change-transform' : undefined}
+        >
+          <MaskReveal>
+            <h2
+              className={cn(
+                'font-display font-bold tracking-[-0.038em] leading-[1.02]',
+                'text-[clamp(2rem,1.4rem+2.2vw,3.35rem)]',
+                isDark ? 'text-[#f4f4f2]' : 'text-[var(--color-ink)]'
+              )}
+            >
+              {title}
+            </h2>
+          </MaskReveal>
+        </motion.div>
 
         <motion.div
+          style={useHeadingParallax ? { y: indexY } : undefined}
           initial={shouldReduce ? false : { opacity: 0, x: 10 }}
           whileInView={{ opacity: 1, x: 0 }}
           viewport={VIEWPORT_ONCE}
@@ -365,8 +389,16 @@ export const ScrollProgressRail = memo(function ScrollProgressRail({ onNavigate 
               onClick={() => onNavigate(s.id)}
               aria-label={`Jump to section ${s.label}`}
               aria-current={isActive ? 'true' : undefined}
-              className="group flex items-center gap-1.5 py-0.5 px-1 cursor-pointer"
+              className="group relative flex items-center justify-center py-0.5 px-1 cursor-pointer"
             >
+              <span
+                className={cn(
+                  'pointer-events-none absolute right-5 font-mono text-[0.6rem] tabular-nums tracking-[0.06em] transition-opacity duration-200',
+                  isActive ? 'opacity-90' : 'opacity-0 group-hover:opacity-75'
+                )}
+              >
+                {s.label}
+              </span>
               <span
                 className={cn(
                   'block h-1.5 w-1.5 rounded-full transition-transform duration-200',
@@ -382,3 +414,102 @@ export const ScrollProgressRail = memo(function ScrollProgressRail({ onNavigate 
     </aside>
   );
 });
+
+interface ScrollPlane3DProps {
+  children: ReactNode;
+  className?: string;
+  enterAngle?: number;
+  exitAngle?: number;
+}
+
+/**
+ * True CSS 3D scroll-driven perspective plane: smoothly hinges flat as an item
+ * scrolls into view and subtly recedes as it leaves upward. GPU-composited only.
+ */
+export function ScrollPlane3D({
+  children,
+  className,
+  enterAngle = 14,
+  exitAngle = -6,
+}: ScrollPlane3DProps) {
+  const ref = useRef<HTMLDivElement>(null);
+  const shouldReduce = useReducedMotion();
+  const { scrollYProgress } = useScroll({
+    target: ref,
+    offset: ['start end', 'end start'],
+  });
+
+  const rotateX = useTransform(
+    scrollYProgress,
+    [0, 0.28, 0.72, 1],
+    [enterAngle, 0, 0, exitAngle]
+  );
+  const scale = useTransform(scrollYProgress, [0, 0.28, 0.74, 1], [0.95, 1, 1, 0.975]);
+  const y = useTransform(scrollYProgress, [0, 0.28, 1], [28, 0, -14]);
+  const opacity = useTransform(scrollYProgress, [0, 0.22, 0.82, 1], [0.35, 1, 1, 0.72]);
+
+  if (shouldReduce) {
+    return <div className={className}>{children}</div>;
+  }
+
+  return (
+    <div ref={ref} style={{ perspective: '1200px' }} className={className}>
+      <motion.div
+        style={{
+          rotateX,
+          scale,
+          y,
+          opacity,
+          transformOrigin: '50% 60%',
+          transformStyle: 'preserve-3d',
+        }}
+        className="will-change-transform"
+      >
+        {children}
+      </motion.div>
+    </div>
+  );
+}
+
+interface ParallaxLayerProps {
+  children: ReactNode;
+  className?: string;
+  y?: [number, number];
+  x?: [string | number, string | number];
+}
+
+/**
+ * Lightweight GPU-only scroll parallax layer (vertical and/or horizontal drift).
+ * Renders a plain wrapper under prefers-reduced-motion.
+ */
+export function ParallaxLayer({
+  children,
+  className,
+  y = [24, -24],
+  x,
+}: ParallaxLayerProps) {
+  const ref = useRef<HTMLDivElement>(null);
+  const shouldReduce = useReducedMotion();
+  const { scrollYProgress } = useScroll({
+    target: ref,
+    offset: ['start end', 'end start'],
+  });
+
+  const driftY = useTransform(scrollYProgress, [0, 1], y);
+  const driftX = useTransform(scrollYProgress, [0, 1], x ?? [0, 0]);
+
+  if (shouldReduce) {
+    return <div className={className}>{children}</div>;
+  }
+
+  return (
+    <div ref={ref} className={className}>
+      <motion.div
+        style={x ? { y: driftY, x: driftX } : { y: driftY }}
+        className="will-change-transform"
+      >
+        {children}
+      </motion.div>
+    </div>
+  );
+}
