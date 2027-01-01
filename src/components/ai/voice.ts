@@ -1,4 +1,4 @@
-import { preloadKokoro, synthesizeKokoro } from './kokoroClient';
+import { disposeKokoro, preloadKokoro, synthesizeKokoro } from './kokoroClient';
 
 interface SpeechRecAlternative {
   transcript: string;
@@ -44,15 +44,45 @@ export interface ListenOptions {
   onTranscript: (text: string) => void;
   onListeningState?: (listening: boolean) => void;
   onInterim?: (text: string) => void;
-  onUnavailable?: () => void;
+  onUnavailable?: (reason?: string) => void;
   shouldKeepListening?: () => boolean;
   isManualRetry?: boolean;
   onBargeIn?: () => void;
   isSpeakingOrThinking?: () => boolean;
 }
 
+const TARGET_SAMPLE_RATE = 16000;
+const PRE_ROLL_SEC = 0.48;
+const VAD_INTERVAL_MS = 40;
+const ONSET_HOLD_MS = 75;
+const SILENCE_END_MS = 900;
+const MIN_UTTERANCE_MS = 240;
+const MAX_UTTERANCE_MS = 15000;
+const BARGE_GRACE_MS = 360;
+const BARGE_HOLD_MS = 220;
+const STT_TIMEOUT_MS = 12000;
+const MAX_FALLBACK_ERRORS = 4;
+
 const DOMAIN_HINT_RE =
   /\b(pranav|jiya|study\s*ai|rag|chroma(?:db)?|three\.?js|mern|luminar|white\s*track|mgm|cgpa|github|linkedin|resume|portfolio|projects?|skills?|experience|education|contact)\b/i;
+
+const HALLUCINATION_RE =
+  /^(?:thanks? for watching\.?|please subscribe\.?|subscribe\.?|subtitles? by .*|amara\.org.*|mbc.*|\[.*?\]|\(.*?\)|\.+)$/i;
+
+const PCM_WORKLET_CODE = `
+class PcmCaptureProcessor extends AudioWorkletProcessor {
+  process(inputs) {
+    const input = inputs[0];
+    if (input && input[0] && input[0].length > 0) {
+      const copy = new Float32Array(input[0].length);
+      copy.set(input[0]);
+      this.port.postMessage(copy, [copy.buffer]);
+    }
+    return true;
+  }
+}
+registerProcessor('pcm-capture-processor', PcmCaptureProcessor);
+`;
 
 function normalizeTranscript(raw: string): string {
   return raw
@@ -97,12 +127,101 @@ function getPreferredSpeechLang(): string {
   return 'en-US';
 }
 
-function pickRecorderMime(): string {
-  if (typeof MediaRecorder === 'undefined') return '';
-  for (const mime of ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus']) {
-    if (MediaRecorder.isTypeSupported(mime)) return mime;
+function downsampleTo16k(input: Float32Array, inputRate: number): Float32Array {
+  if (inputRate === TARGET_SAMPLE_RATE) return input;
+  const ratio = inputRate / TARGET_SAMPLE_RATE;
+  const outLen = Math.max(1, Math.floor(input.length / ratio));
+  const out = new Float32Array(outLen);
+
+  // Box-average downsampling reduces aliasing noise before Whisper ingestion.
+  for (let i = 0; i < outLen; i++) {
+    const start = Math.floor(i * ratio);
+    const end = Math.min(input.length, Math.floor((i + 1) * ratio));
+    let sum = 0;
+    let count = 0;
+    for (let j = start; j < end; j++) {
+      sum += input[j];
+      count++;
+    }
+    out[i] = count > 0 ? sum / count : input[start] ?? 0;
   }
-  return '';
+  return out;
+}
+
+function encodeNormalizedWav(chunks: Float32Array[], sampleRate: number): Blob | null {
+  let totalLen = 0;
+  for (const c of chunks) totalLen += c.length;
+  if (totalLen < sampleRate * 0.2) return null;
+
+  const merged = new Float32Array(totalLen);
+  let writePos = 0;
+  let peak = 0;
+  let sumSq = 0;
+  for (const c of chunks) {
+    merged.set(c, writePos);
+    writePos += c.length;
+    for (let i = 0; i < c.length; i++) {
+      const v = c[i];
+      const av = Math.abs(v);
+      if (av > peak) peak = av;
+      sumSq += v * v;
+    }
+  }
+
+  const rms = Math.sqrt(sumSq / totalLen);
+  if (peak < 0.012 || rms < 0.002) return null;
+
+  // Trim excess dead air while preserving a 180 ms cushion around spoken words.
+  const trimThresh = Math.max(0.008, peak * 0.035);
+  let start = 0;
+  let end = totalLen;
+  while (start < end && Math.abs(merged[start]) < trimThresh) start++;
+  while (end > start && Math.abs(merged[end - 1]) < trimThresh) end--;
+  if (end - start < sampleRate * 0.12) return null;
+
+  const pad = Math.floor(sampleRate * 0.18);
+  start = Math.max(0, start - pad);
+  end = Math.min(totalLen, end + pad);
+
+  const trimmed = merged.subarray(start, end);
+  const pcm16k = downsampleTo16k(trimmed, sampleRate);
+
+  // Boost quiet laptop mics toward -2.1 dBFS, capped so noise floors aren't blown up.
+  let outPeak = 0;
+  for (let i = 0; i < pcm16k.length; i++) {
+    const a = Math.abs(pcm16k[i]);
+    if (a > outPeak) outPeak = a;
+  }
+  const gain = outPeak > 1e-4 ? Math.min(8.0, 0.78 / outPeak) : 1;
+
+  const buffer = new ArrayBuffer(44 + pcm16k.length * 2);
+  const view = new DataView(buffer);
+  const writeStr = (off: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
+  };
+
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + pcm16k.length * 2, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, TARGET_SAMPLE_RATE, true);
+  view.setUint32(28, TARGET_SAMPLE_RATE * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, pcm16k.length * 2, true);
+
+  let off = 44;
+  for (let i = 0; i < pcm16k.length; i++) {
+    const s = Math.max(-1, Math.min(1, pcm16k[i] * gain));
+    view.setInt16(off, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+    off += 2;
+  }
+
+  return new Blob([buffer], { type: 'audio/wav' });
 }
 
 export function createAIVoice() {
@@ -111,24 +230,29 @@ export function createAIVoice() {
     webkitSpeechRecognition?: SpeechRecCtor;
   };
   const RecCtor = win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
-  const canRecord =
+  const canUseWorklet =
     typeof navigator !== 'undefined' &&
     Boolean(navigator.mediaDevices?.getUserMedia) &&
-    typeof MediaRecorder !== 'undefined';
+    typeof AudioWorkletNode !== 'undefined';
 
   let recognition: SpeechRecInstance | null = null;
   let muted = false;
   let destroyed = false;
   let micBlocked = false;
   let whisperAvailable: boolean | null = null;
+  let fallbackErrors = 0;
 
-  // Persistent VAD / barge-in mic monitor (echo-cancelled, noise-suppressed).
   let micStream: MediaStream | null = null;
   let audioCtx: AudioContext | null = null;
+  let sourceNode: MediaStreamAudioSourceNode | null = null;
+  let highPass: BiquadFilterNode | null = null;
+  let lowPass: BiquadFilterNode | null = null;
   let analyser: AnalyserNode | null = null;
-  let vadRaf = 0;
-  let activeRecorder: MediaRecorder | null = null;
+  let workletNode: AudioWorkletNode | null = null;
+  let silentGain: GainNode | null = null;
+  let vadTimer: number | null = null;
   let sttAbort: AbortController | null = null;
+  let sttTimeout: number | null = null;
   let monitorActive = false;
 
   const audioCache = new Map<string, Blob>();
@@ -139,6 +263,7 @@ export function createAIVoice() {
   let synthAbort: AbortController | null = null;
   let restartTimer: number | null = null;
   let speakFallbackTimer: number | null = null;
+  let playSafetyTimer: number | null = null;
   let lastSpeakStartedAt = 0;
 
   const clearTimers = (): void => {
@@ -150,6 +275,14 @@ export function createAIVoice() {
       window.clearTimeout(speakFallbackTimer);
       speakFallbackTimer = null;
     }
+    if (playSafetyTimer !== null) {
+      window.clearTimeout(playSafetyTimer);
+      playSafetyTimer = null;
+    }
+    if (sttTimeout !== null) {
+      window.clearTimeout(sttTimeout);
+      sttTimeout = null;
+    }
   };
 
   const stopAudio = (): void => {
@@ -157,7 +290,12 @@ export function createAIVoice() {
       synthAbort.abort();
       synthAbort = null;
     }
+    if (playSafetyTimer !== null) {
+      window.clearTimeout(playSafetyTimer);
+      playSafetyTimer = null;
+    }
     if (currentAudio) {
+      currentAudio.onplay = null;
       currentAudio.onended = null;
       currentAudio.onerror = null;
       currentAudio.pause();
@@ -169,36 +307,50 @@ export function createAIVoice() {
     }
   };
 
-  const stopRecorder = (): void => {
-    if (activeRecorder) {
-      const rec = activeRecorder;
-      activeRecorder = null;
-      rec.ondataavailable = null;
-      rec.onstop = null;
-      try {
-        if (rec.state !== 'inactive') rec.stop();
-      } catch {
-        // ignore stop race
-      }
-    }
-  };
-
-  const stopMicMonitor = (): void => {
-    monitorActive = false;
-    if (vadRaf) {
-      window.cancelAnimationFrame(vadRaf);
-      vadRaf = 0;
+  const abortStt = (): void => {
+    if (sttTimeout !== null) {
+      window.clearTimeout(sttTimeout);
+      sttTimeout = null;
     }
     if (sttAbort) {
       sttAbort.abort();
       sttAbort = null;
     }
-    stopRecorder();
+  };
+
+  const stopMicMonitor = (): void => {
+    monitorActive = false;
+    if (vadTimer !== null) {
+      window.clearInterval(vadTimer);
+      vadTimer = null;
+    }
+    abortStt();
+    if (workletNode) {
+      workletNode.port.onmessage = null;
+      workletNode.disconnect();
+      workletNode = null;
+    }
+    if (silentGain) {
+      silentGain.disconnect();
+      silentGain = null;
+    }
+    if (lowPass) {
+      lowPass.disconnect();
+      lowPass = null;
+    }
+    if (highPass) {
+      highPass.disconnect();
+      highPass = null;
+    }
+    if (sourceNode) {
+      sourceNode.disconnect();
+      sourceNode = null;
+    }
+    analyser = null;
     if (audioCtx) {
       void audioCtx.close().catch(() => {});
       audioCtx = null;
     }
-    analyser = null;
     if (micStream) {
       micStream.getTracks().forEach((t) => t.stop());
       micStream = null;
@@ -213,6 +365,7 @@ export function createAIVoice() {
     if (recognition) {
       const r = recognition;
       recognition = null;
+      r.onstart = null;
       r.onresult = null;
       r.onend = null;
       r.onerror = null;
@@ -235,9 +388,7 @@ export function createAIVoice() {
 
   const setMuted = (nextMuted: boolean): void => {
     muted = nextMuted;
-    if (muted) {
-      stopAudio();
-    }
+    if (muted) stopAudio();
   };
 
   // Never fall back to the OS/browser system voice — show synced captions silently if neural audio is unavailable.
@@ -265,6 +416,7 @@ export function createAIVoice() {
     currentAudio = audio;
 
     let ended = false;
+    let started = false;
     const finish = (): void => {
       if (ended) return;
       ended = true;
@@ -272,7 +424,19 @@ export function createAIVoice() {
       if (!destroyed) hooks?.onEnd?.();
     };
 
+    // Guard against stalled media decoders leaving speakingUI stuck indefinitely.
+    playSafetyTimer = window.setTimeout(() => {
+      playSafetyTimer = null;
+      if (!started && !ended) {
+        stopAudio();
+        playSilentCaption(fallbackText, hooks);
+      } else if (!ended) {
+        finish();
+      }
+    }, Math.max(6000, Math.min(20000, fallbackText.length * 110 + 4000)));
+
     audio.onplay = () => {
+      started = true;
       lastSpeakStartedAt = performance.now();
       if (!destroyed) hooks?.onStart?.();
     };
@@ -280,6 +444,8 @@ export function createAIVoice() {
     audio.onerror = finish;
 
     audio.play().catch(() => {
+      if (ended) return;
+      ended = true;
       stopAudio();
       playSilentCaption(fallbackText, hooks);
     });
@@ -315,7 +481,6 @@ export function createAIVoice() {
     const ac = new AbortController();
     synthAbort = ac;
 
-    // 1. Pre-rendered Kokoro clip (instant, 0 ms synthesis).
     if (payload.audioUrl) {
       const key = `clip:${payload.audioUrl}`;
       const cached = audioCache.get(key);
@@ -344,7 +509,6 @@ export function createAIVoice() {
       return;
     }
 
-    // 2. Dynamic outside-portfolio replies synthesized in-browser with the EXACT same Kokoro af_heart voice.
     const key = `tts:${payload.en}`;
     const cached = audioCache.get(key);
     if (cached) {
@@ -353,7 +517,8 @@ export function createAIVoice() {
       return;
     }
 
-    void synthesizeKokoro(payload.en).then((blob) => {
+    // Runs off the main thread in kokoroWorker.ts with timeout + abort support.
+    void synthesizeKokoro(payload.en, ac.signal).then((blob) => {
       if (destroyed || synthAbort !== ac) return;
       synthAbort = null;
       if (!blob) {
@@ -365,16 +530,17 @@ export function createAIVoice() {
     });
   };
 
-  // Fallback browser Web Speech API when Whisper /api/stt isn't available.
+  // Fallback Web Speech API when Whisper /api/stt or AudioWorklet isn't available.
   const startWebSpeechFallback = (opts: ListenOptions): void => {
     if (!RecCtor || destroyed || micBlocked) {
       opts.onListeningState?.(false);
-      opts.onUnavailable?.();
+      opts.onUnavailable?.('Speech recognition unavailable');
       return;
     }
     if (recognition) {
       const prev = recognition;
       recognition = null;
+      prev.onstart = null;
       prev.onresult = null;
       prev.onend = null;
       prev.onerror = null;
@@ -414,6 +580,7 @@ export function createAIVoice() {
         return;
       }
       committed = true;
+      fallbackErrors = 0;
       opts.onInterim?.('');
       opts.onListeningState?.(false);
       try {
@@ -433,6 +600,7 @@ export function createAIVoice() {
 
     rec.onresult = (event) => {
       clearFlush();
+      fallbackErrors = 0;
       let nextFinal = '';
       let nextInterim = '';
 
@@ -456,9 +624,9 @@ export function createAIVoice() {
       if (preview) opts.onInterim?.(preview);
 
       if (finalChunks && !lastInterim) {
-        flushTimer = window.setTimeout(commitTranscript, 520);
+        flushTimer = window.setTimeout(commitTranscript, 750);
       } else if (preview) {
-        flushTimer = window.setTimeout(commitTranscript, 1150);
+        flushTimer = window.setTimeout(commitTranscript, 1100);
       }
     };
 
@@ -470,7 +638,11 @@ export function createAIVoice() {
         fatalError = true;
         opts.onInterim?.('');
         opts.onListeningState?.(false);
-        opts.onUnavailable?.();
+        opts.onUnavailable?.('Microphone permission denied');
+        return;
+      }
+      if (err && err !== 'no-speech' && err !== 'aborted') {
+        fallbackErrors++;
       }
     };
 
@@ -485,13 +657,20 @@ export function createAIVoice() {
         commitTranscript();
         return;
       }
+      if (fallbackErrors >= MAX_FALLBACK_ERRORS) {
+        opts.onInterim?.('');
+        opts.onListeningState?.(false);
+        opts.onUnavailable?.('Voice service unavailable');
+        return;
+      }
       opts.onInterim?.('');
       if (opts.shouldKeepListening?.()) {
+        const delay = Math.min(2400, 300 * Math.pow(2, fallbackErrors));
         restartTimer = window.setTimeout(() => {
           if (!destroyed && opts.shouldKeepListening?.()) {
             startWebSpeechFallback(opts);
           }
-        }, 160);
+        }, delay);
       }
     };
 
@@ -501,30 +680,37 @@ export function createAIVoice() {
     } catch {
       recognition = null;
       opts.onListeningState?.(false);
-      opts.onUnavailable?.();
+      opts.onUnavailable?.('Speech recognition failed to start');
     }
   };
 
   /**
-   * Persistent echo-cancelled microphone monitor supporting:
-   * - Accurate Groq Whisper Large v3 Turbo transcription via /api/stt
-   * - Instant hands-free barge-in interruption while Jiya is speaking or thinking
-   * - Automatic fallback to browser Web Speech API if /api/stt is unavailable
+   * Persistent echo-cancelled 16 kHz PCM WAV voice monitor:
+   * - True 480 ms pre-roll ring buffer (zero clipped first words)
+   * - Speech-band filtered adaptive VAD (ignores fan hum & keyboard clicks)
+   * - Natural 900 ms end-of-speech pause (no mid-sentence cutoffs)
+   * - Zero SpeechRecognition conflict, 12 s /api/stt timeout, clean barge-in
    */
   const startListening = (opts: ListenOptions): void => {
-    if (opts.isManualRetry) micBlocked = false;
+    if (opts.isManualRetry) {
+      micBlocked = false;
+      fallbackErrors = 0;
+    }
     if (destroyed || micBlocked) {
       opts.onListeningState?.(false);
-      opts.onUnavailable?.();
+      opts.onUnavailable?.('Microphone blocked');
       return;
     }
 
-    if (!canRecord || whisperAvailable === false) {
+    if (!canUseWorklet || whisperAvailable === false) {
       startWebSpeechFallback(opts);
       return;
     }
 
     if (monitorActive && micStream && analyser) {
+      if (audioCtx && audioCtx.state === 'suspended') {
+        void audioCtx.resume().catch(() => {});
+      }
       opts.onListeningState?.(true);
       return;
     }
@@ -541,163 +727,180 @@ export function createAIVoice() {
           channelCount: 1,
         },
       })
-      .then((stream) => {
+      .then(async (stream) => {
         if (destroyed || !monitorActive) {
           stream.getTracks().forEach((t) => t.stop());
           return;
         }
         micStream = stream;
-        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-        audioCtx = new AudioCtx();
-        const src = audioCtx.createMediaStreamSource(stream);
-        analyser = audioCtx.createAnalyser();
-        analyser.fftSize = 512;
-        src.connect(analyser);
 
-        const samples = new Float32Array(analyser.fftSize);
-        const mime = pickRecorderMime();
-        let noiseFloor = 0.012;
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        const ctx = new AudioCtx();
+        audioCtx = ctx;
+        if (ctx.state === 'suspended') {
+          await ctx.resume().catch(() => {});
+        }
+
+        const workletBlobUrl = URL.createObjectURL(
+          new Blob([PCM_WORKLET_CODE], { type: 'application/javascript' }),
+        );
+        try {
+          await ctx.audioWorklet.addModule(workletBlobUrl);
+        } finally {
+          URL.revokeObjectURL(workletBlobUrl);
+        }
+
+        if (destroyed || !monitorActive || audioCtx !== ctx) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+
+        const src = ctx.createMediaStreamSource(stream);
+        sourceNode = src;
+
+        // Speech-band analysis branch so low-frequency rumble & high hiss don't fool VAD.
+        const hp = ctx.createBiquadFilter();
+        hp.type = 'highpass';
+        hp.frequency.value = 85;
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.value = 3800;
+        const nodeAnalyser = ctx.createAnalyser();
+        nodeAnalyser.fftSize = 512;
+        src.connect(hp);
+        hp.connect(lp);
+        lp.connect(nodeAnalyser);
+        highPass = hp;
+        lowPass = lp;
+        analyser = nodeAnalyser;
+
+        const captureNode = new AudioWorkletNode(ctx, 'pcm-capture-processor', {
+          numberOfInputs: 1,
+          numberOfOutputs: 1,
+          channelCount: 1,
+        });
+        const muteOut = ctx.createGain();
+        muteOut.gain.value = 0;
+        src.connect(captureNode);
+        captureNode.connect(muteOut);
+        muteOut.connect(ctx.destination);
+        workletNode = captureNode;
+        silentGain = muteOut;
+
+        const preRollMaxSamples = Math.round(ctx.sampleRate * PRE_ROLL_SEC);
+        const preRollChunks: Float32Array[] = [];
+        let preRollSamples = 0;
+        let capturedChunks: Float32Array[] = [];
+
+        const samples = new Float32Array(nodeAnalyser.fftSize);
+        let noiseFloor = 0.01;
         let isRecording = false;
+        let onsetStartAt = 0;
         let speechStartAt = 0;
         let lastVoiceAt = 0;
         let bargeInStartAt = 0;
         let transcribing = false;
-        let chunks: Blob[] = [];
 
-        // Lightweight live-caption preview (runs alongside accurate Whisper recording).
-        let previewRec: SpeechRecInstance | null = null;
-        const stopPreview = () => {
-          if (previewRec) {
-            const pr = previewRec;
-            previewRec = null;
-            pr.onresult = null;
-            pr.onend = null;
-            pr.onerror = null;
-            try {
-              pr.abort();
-            } catch {
-              // ignore
-            }
+        captureNode.port.onmessage = (ev: MessageEvent<Float32Array>) => {
+          const chunk = ev.data;
+          if (!chunk || !monitorActive) return;
+
+          if (isRecording) {
+            capturedChunks.push(chunk);
+            return;
+          }
+
+          preRollChunks.push(chunk);
+          preRollSamples += chunk.length;
+          while (preRollSamples > preRollMaxSamples && preRollChunks.length > 1) {
+            const removed = preRollChunks.shift();
+            if (removed) preRollSamples -= removed.length;
           }
         };
-        const startPreview = () => {
-          if (!RecCtor || previewRec || destroyed || !monitorActive) return;
-          try {
-            const pr = new RecCtor();
-            pr.lang = getPreferredSpeechLang();
-            pr.continuous = true;
-            pr.interimResults = true;
-            pr.maxAlternatives = 1;
-            pr.onresult = (ev) => {
-              if (!monitorActive || destroyed || !isRecording) {
-                stopPreview();
-                return;
-              }
-              let live = '';
-              for (let i = 0; i < ev.results.length; i++) {
-                const txt = ev.results[i]?.[0]?.transcript?.trim();
-                if (txt) live += `${txt} `;
-              }
-              const cleaned = normalizeTranscript(live.trim());
-              if (cleaned && isRecording) opts.onInterim?.(cleaned);
-            };
-            pr.onerror = () => {
-              stopPreview();
-            };
-            pr.onend = () => {
-              if (previewRec === pr) previewRec = null;
-            };
-            previewRec = pr;
-            pr.start();
-          } catch {
-            previewRec = null;
+
+        const submitUtterance = (chunksToSend: Float32Array[]) => {
+          const wav = encodeNormalizedWav(chunksToSend, ctx.sampleRate);
+          if (!wav) {
+            opts.onInterim?.('');
+            return;
           }
+
+          transcribing = true;
+          opts.onInterim?.('Transcribing…');
+          abortStt();
+          const ac = new AbortController();
+          sttAbort = ac;
+          sttTimeout = window.setTimeout(() => {
+            sttTimeout = null;
+            ac.abort();
+          }, STT_TIMEOUT_MS);
+
+          void fetch('/api/stt', {
+            method: 'POST',
+            headers: { 'Content-Type': 'audio/wav' },
+            body: wav,
+            signal: ac.signal,
+          })
+            .then(async (res) => {
+              if (res.status === 404 || res.status === 503) {
+                whisperAvailable = false;
+                stopMicMonitor();
+                startWebSpeechFallback(opts);
+                return null;
+              }
+              if (!res.ok) return null;
+              return (await res.json()) as { text?: string };
+            })
+            .catch(() => null)
+            .then((data) => {
+              if (sttAbort === ac) sttAbort = null;
+              if (sttTimeout !== null) {
+                window.clearTimeout(sttTimeout);
+                sttTimeout = null;
+              }
+              transcribing = false;
+              if (destroyed || !monitorActive) return;
+              const cleaned = normalizeTranscript(data?.text || '');
+              if (cleaned.length >= 2 && !HALLUCINATION_RE.test(cleaned)) {
+                opts.onInterim?.(cleaned);
+                opts.onTranscript(cleaned);
+              } else {
+                opts.onInterim?.('');
+              }
+            });
+        };
+
+        const beginRecording = (now: number) => {
+          if (isRecording || transcribing || !monitorActive) return;
+          isRecording = true;
+          onsetStartAt = 0;
+          speechStartAt = now;
+          lastVoiceAt = now;
+          capturedChunks = preRollChunks.slice();
+          preRollChunks.length = 0;
+          preRollSamples = 0;
+          opts.onInterim?.('Hearing you…');
+        };
+
+        const finishRecording = () => {
+          if (!isRecording) return;
+          isRecording = false;
+          const chunksToSend = capturedChunks;
+          capturedChunks = [];
+          submitUtterance(chunksToSend);
         };
 
         opts.onListeningState?.(true);
 
-        const beginRecording = (now: number) => {
-          if (isRecording || transcribing || !micStream || !monitorActive) return;
-          try {
-            chunks = [];
-            const rec = mime
-              ? new MediaRecorder(micStream, { mimeType: mime })
-              : new MediaRecorder(micStream);
-            activeRecorder = rec;
-            isRecording = true;
-            speechStartAt = now;
-            lastVoiceAt = now;
-            opts.onInterim?.('Listening…');
-            startPreview();
-
-            rec.ondataavailable = (ev) => {
-              if (ev.data && ev.data.size > 0) chunks.push(ev.data);
-            };
-
-            rec.onstop = () => {
-              stopPreview();
-              if (activeRecorder === rec) activeRecorder = null;
-              isRecording = false;
-              const blob = new Blob(chunks, { type: mime || 'audio/webm' });
-              chunks = [];
-
-              if (destroyed || !monitorActive || blob.size < 1800) {
-                opts.onInterim?.('');
-                return;
-              }
-
-              transcribing = true;
-              const ac = new AbortController();
-              sttAbort = ac;
-
-              void fetch('/api/stt', {
-                method: 'POST',
-                headers: { 'Content-Type': blob.type || 'audio/webm' },
-                body: blob,
-                signal: ac.signal,
-              })
-                .then(async (res) => {
-                  if (res.status === 404 || res.status === 503) {
-                    whisperAvailable = false;
-                    stopMicMonitor();
-                    startWebSpeechFallback(opts);
-                    return null;
-                  }
-                  if (!res.ok) return null;
-                  return (await res.json()) as { text?: string };
-                })
-                .catch(() => null)
-                .then((data) => {
-                  if (sttAbort === ac) sttAbort = null;
-                  transcribing = false;
-                  if (destroyed || !monitorActive) return;
-                  const cleaned = normalizeTranscript(data?.text || '');
-                  // Filter common Whisper silence hallucinations.
-                  if (
-                    cleaned.length >= 2 &&
-                    !/^(thank you\.?|thanks for watching\.?|you\.?|\.+)$/i.test(cleaned)
-                  ) {
-                    opts.onInterim?.(cleaned);
-                    opts.onTranscript(cleaned);
-                  } else {
-                    opts.onInterim?.('');
-                  }
-                });
-            };
-
-            rec.start(80);
-          } catch {
-            stopPreview();
-            isRecording = false;
-            whisperAvailable = false;
-            stopMicMonitor();
-            startWebSpeechFallback(opts);
-          }
-        };
-
-        const tick = () => {
+        vadTimer = window.setInterval(() => {
           if (destroyed || !monitorActive || !analyser) return;
-          vadRaf = window.requestAnimationFrame(tick);
+          if (document.hidden) return;
+          if (ctx.state === 'suspended') {
+            void ctx.resume().catch(() => {});
+            return;
+          }
 
           analyser.getFloatTimeDomainData(samples);
           let sum = 0;
@@ -706,29 +909,24 @@ export function createAIVoice() {
           const now = performance.now();
           const aiBusy = Boolean(opts.isSpeakingOrThinking?.());
 
-          // Slowly track ambient noise floor when quiet.
-          if (!isRecording && !aiBusy) {
-            noiseFloor = noiseFloor * 0.96 + Math.min(rms, 0.04) * 0.04;
+          if (!isRecording && !aiBusy && rms < 0.04) {
+            noiseFloor = Math.max(0.004, Math.min(0.028, noiseFloor * 0.96 + rms * 0.04));
           }
 
-          const normalThreshold = Math.max(0.025, noiseFloor * 2.4);
-          const bargeThreshold = Math.max(0.032, noiseFloor * 2.8);
+          const startThreshold = Math.max(0.015, noiseFloor * 2.5);
+          const holdThreshold = Math.max(0.01, noiseFloor * 1.65);
+          const bargeThreshold = Math.max(0.034, noiseFloor * 3.4);
 
           if (aiBusy) {
-            // Short grace window prevents speaker onset pops while letting normal speech interrupt immediately.
-            if (now - lastSpeakStartedAt < 220) {
+            if (now - lastSpeakStartedAt < BARGE_GRACE_MS) {
               bargeInStartAt = 0;
               return;
             }
             if (rms > bargeThreshold) {
               if (!bargeInStartAt) bargeInStartAt = now;
-              if (now - bargeInStartAt >= 115) {
+              if (now - bargeInStartAt >= BARGE_HOLD_MS) {
                 bargeInStartAt = 0;
-                if (sttAbort) {
-                  sttAbort.abort();
-                  sttAbort = null;
-                }
-                stopPreview();
+                abortStt();
                 transcribing = false;
                 stopSpeaking();
                 opts.onBargeIn?.();
@@ -742,36 +940,34 @@ export function createAIVoice() {
 
           bargeInStartAt = 0;
           if (!isRecording) {
-            if (rms > normalThreshold && !transcribing) {
-              beginRecording(now);
+            if (transcribing) return;
+            if (rms > startThreshold) {
+              if (!onsetStartAt) onsetStartAt = now;
+              if (now - onsetStartAt >= ONSET_HOLD_MS) {
+                beginRecording(now);
+              }
+            } else {
+              onsetStartAt = 0;
             }
           } else {
-            if (rms > normalThreshold * 0.8) {
+            if (rms > holdThreshold) {
               lastVoiceAt = now;
             }
             const elapsed = now - speechStartAt;
             const silence = now - lastVoiceAt;
-            if ((elapsed > 340 && silence > 340) || elapsed > 8000) {
-              try {
-                if (activeRecorder && activeRecorder.state !== 'inactive') {
-                  activeRecorder.stop();
-                }
-              } catch {
-                isRecording = false;
-              }
+            if ((elapsed >= MIN_UTTERANCE_MS && silence >= SILENCE_END_MS) || elapsed >= MAX_UTTERANCE_MS) {
+              finishRecording();
             }
           }
-        };
-
-        vadRaf = window.requestAnimationFrame(tick);
+        }, VAD_INTERVAL_MS);
       })
       .catch((err) => {
-        monitorActive = false;
+        stopMicMonitor();
         const name = err instanceof Error ? err.name : '';
         if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'NotFoundError') {
           micBlocked = true;
           opts.onListeningState?.(false);
-          opts.onUnavailable?.();
+          opts.onUnavailable?.('Microphone permission denied');
           return;
         }
         startWebSpeechFallback(opts);
@@ -784,6 +980,7 @@ export function createAIVoice() {
     clearTimers();
     stopListening();
     stopSpeaking();
+    disposeKokoro();
     audioCache.clear();
     inflight.clear();
   };

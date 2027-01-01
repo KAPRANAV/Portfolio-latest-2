@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Mic, MicOff, Square, Volume2, VolumeX } from 'lucide-react';
+import { toast } from 'sonner';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { buildPortfolioAIClips } from './animations';
@@ -147,8 +148,10 @@ export function PortfolioAI({ onNavigate }: PortfolioAIProps) {
 
     const scene = new THREE.Scene();
     const pmrem = new THREE.PMREMGenerator(renderer);
-    const envTarget = pmrem.fromScene(new RoomEnvironment(), 0.04);
+    const envScene = new RoomEnvironment();
+    const envTarget = pmrem.fromScene(envScene, 0.04);
     scene.environment = envTarget.texture;
+    envScene.dispose();
     pmrem.dispose();
 
     const camera = new THREE.PerspectiveCamera(34, 1, 0.05, 20);
@@ -256,6 +259,7 @@ export function PortfolioAI({ onNavigate }: PortfolioAIProps) {
     let isThinking = false;
     let activeTurnAbort: AbortController | null = null;
     let actionReturnTimer: number | null = null;
+    let preloadNeuralTimer: number | null = null;
     let lastActionIdx = -1;
     let rafId = 0;
     const chatHistory: Array<{ role: 'user' | 'assistant'; content: string }> = [];
@@ -335,6 +339,10 @@ export function PortfolioAI({ onNavigate }: PortfolioAIProps) {
       if (actionReturnTimer !== null) {
         window.clearTimeout(actionReturnTimer);
         actionReturnTimer = null;
+      }
+      if (preloadNeuralTimer !== null) {
+        window.clearTimeout(preloadNeuralTimer);
+        preloadNeuralTimer = null;
       }
       clearCaptionTimers();
     };
@@ -478,11 +486,20 @@ export function PortfolioAI({ onNavigate }: PortfolioAIProps) {
     };
 
     const startLoop = () => {
-      if (isRunningLoop || disposed) return;
+      if (isRunningLoop || disposed || document.hidden) return;
       isRunningLoop = true;
       clock.getDelta();
       rafId = window.requestAnimationFrame(animate);
     };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        stopLoop();
+      } else if (activeRef.current && !disposed) {
+        startLoop();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     const cancelActiveTurn = () => {
       if (activeTurnAbort) {
@@ -531,7 +548,8 @@ export function PortfolioAI({ onNavigate }: PortfolioAIProps) {
         section = localMatch.section;
         farewell = Boolean(localMatch.farewell);
       } else {
-        // Dynamic/outside-portfolio and single-fact resume questions use Groq/Grok AI.
+        // Dynamic/outside-portfolio and single-fact resume questions use Groq/Grok AI with a hard timeout.
+        const timeoutId = window.setTimeout(() => turnAbort.abort(), 18000);
         try {
           const res = await fetch('/api/chat', {
             method: 'POST',
@@ -551,16 +569,18 @@ export function PortfolioAI({ onNavigate }: PortfolioAIProps) {
           farewell = Boolean(data.farewell);
           animation = farewell ? 'Custom_Wave' : 'Agree_Gesture';
         } catch {
-          if (turnAbort.signal.aborted || activeTurnAbort !== turnAbort) return;
+          if (activeTurnAbort !== turnAbort) return;
           speechText = localMatch.speech;
           audioUrl = localMatch.audioUrl;
           animation = localMatch.animation;
           section = localMatch.section;
           farewell = Boolean(localMatch.farewell);
+        } finally {
+          window.clearTimeout(timeoutId);
         }
       }
 
-      if (disposed || isExiting || !activeRef.current || turnAbort.signal.aborted || activeTurnAbort !== turnAbort) {
+      if (disposed || isExiting || !activeRef.current || activeTurnAbort !== turnAbort) {
         if (activeTurnAbort === turnAbort) {
           activeTurnAbort = null;
           isThinking = false;
@@ -578,7 +598,7 @@ export function PortfolioAI({ onNavigate }: PortfolioAIProps) {
         navRef.current(section);
       }
 
-      // Display the caption at the EXACT moment Jiya's voice starts playing.
+      // Display the caption at the exact moment Jiya's voice starts playing.
       voice.speak(
         { en: speechText, audioUrl },
         {
@@ -628,11 +648,12 @@ export function PortfolioAI({ onNavigate }: PortfolioAIProps) {
         },
         shouldKeepListening: () => micEnabledRef.current && !isExiting && activeRef.current && !disposed,
         isManualRetry,
-        onUnavailable: () => {
+        onUnavailable: (reason) => {
           if (disposed) return;
           micEnabledRef.current = false;
           setMicOn(false);
           setHeardText('');
+          toast.error(reason || 'Microphone unavailable. Check browser mic permissions.');
           if (!isSpeaking && !isThinking && activeRef.current && !isExiting) {
             playAnim('Custom_Idle', 0.3);
           }
@@ -705,8 +726,14 @@ export function PortfolioAI({ onNavigate }: PortfolioAIProps) {
       discProgress = 0;
       holoProgress = 0;
       startLoop();
-      // Silently cache the exact same Kokoro af_heart model in the browser for outside-portfolio answers.
-      voice.preloadNeuralVoice();
+      // Defer Kokoro Web Worker warmup until after the greeting animation settles.
+      if (preloadNeuralTimer !== null) window.clearTimeout(preloadNeuralTimer);
+      preloadNeuralTimer = window.setTimeout(() => {
+        preloadNeuralTimer = null;
+        if (!disposed && activeRef.current && !isExiting) {
+          voice.preloadNeuralVoice();
+        }
+      }, 3200);
     };
 
     openFnRef.current = () => {
@@ -798,6 +825,7 @@ export function PortfolioAI({ onNavigate }: PortfolioAIProps) {
       toggleMicFnRef.current = null;
       cuteClickRef.current = null;
       clearAutoTimers();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('pointermove', onPointerMove);
       ro.disconnect();
       voice.dispose();

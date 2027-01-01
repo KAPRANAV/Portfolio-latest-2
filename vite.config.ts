@@ -39,6 +39,9 @@ export default defineConfig(() => {
         '@': path.resolve(import.meta.dirname, '.'),
       },
     },
+    worker: {
+      format: 'es' as const,
+    },
     build: {
       rolldownOptions: {
         output: {

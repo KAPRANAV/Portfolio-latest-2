@@ -1,107 +1,83 @@
-const KOKORO_MODEL_ID = 'onnx-community/Kokoro-82M-v1.0-ONNX';
-const KOKORO_VOICE = 'af_heart';
-const KOKORO_SPEED = 1.04;
+const SYNTH_TIMEOUT_MS = 22000;
 
-interface KokoroAudioResult {
-  audio: Float32Array;
-  sampling_rate: number;
+type WorkerResponse =
+  | { type: 'audio'; id: number; wav: ArrayBuffer }
+  | { type: 'error'; id: number; error: string };
+
+interface PendingRequest {
+  resolve: (blob: Blob | null) => void;
+  timer: number;
+  cleanupAbort: () => void;
 }
 
-interface KokoroInstance {
-  generate: (text: string, opts: { voice: string; speed?: number }) => Promise<KokoroAudioResult>;
+let worker: Worker | null = null;
+let workerFailed = false;
+let nextId = 1;
+const pending = new Map<number, PendingRequest>();
+
+function clearPending(id: number, result: Blob | null): void {
+  const entry = pending.get(id);
+  if (!entry) return;
+  pending.delete(id);
+  window.clearTimeout(entry.timer);
+  entry.cleanupAbort();
+  entry.resolve(result);
 }
 
-let modelPromise: Promise<KokoroInstance | null> | null = null;
-
-function encodeMasteredWav(samples: Float32Array, sampleRate: number): Blob {
-  // Trim dead silence cleanly with natural breath cushion + normalize to -1.0 dBFS.
-  let start = 0;
-  let end = samples.length;
-  const threshold = 0.008;
-  while (start < end && Math.abs(samples[start]) <= threshold) start++;
-  while (end > start && Math.abs(samples[end - 1]) <= threshold) end--;
-  if (start >= end) {
-    start = 0;
-    end = samples.length;
-  } else {
-    start = Math.max(0, start - Math.floor(0.03 * sampleRate));
-    end = Math.min(samples.length, end + Math.floor(0.08 * sampleRate));
+function resetWorker(): void {
+  if (worker) {
+    worker.onmessage = null;
+    worker.onerror = null;
+    worker.terminate();
+    worker = null;
   }
-
-  const len = end - start;
-  let peak = 0;
-  for (let i = 0; i < len; i++) {
-    const a = Math.abs(samples[start + i]);
-    if (a > peak) peak = a;
-  }
-  const gain = peak > 1e-6 ? 0.891 / peak : 1;
-  const fadeIn = Math.min(Math.floor(0.008 * sampleRate), len >> 2);
-  const fadeOut = Math.min(Math.floor(0.025 * sampleRate), len >> 2);
-
-  const buffer = new ArrayBuffer(44 + len * 2);
-  const view = new DataView(buffer);
-  const writeStr = (off: number, s: string) => {
-    for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
-  };
-
-  writeStr(0, 'RIFF');
-  view.setUint32(4, 36 + len * 2, true);
-  writeStr(8, 'WAVE');
-  writeStr(12, 'fmt ');
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, 1, true);
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * 2, true);
-  view.setUint16(32, 2, true);
-  view.setUint16(34, 16, true);
-  writeStr(36, 'data');
-  view.setUint32(40, len * 2, true);
-
-  let offset = 44;
-  for (let i = 0; i < len; i++) {
-    let env = 1;
-    if (i < fadeIn) env = i / fadeIn;
-    else if (i >= len - fadeOut) env = (len - 1 - i) / fadeOut;
-    const s = Math.max(-1, Math.min(1, samples[start + i] * gain * env));
-    view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
-    offset += 2;
-  }
-
-  return new Blob([buffer], { type: 'audio/wav' });
+  const ids = Array.from(pending.keys());
+  for (const id of ids) clearPending(id, null);
 }
 
-function loadKokoro(): Promise<KokoroInstance | null> {
-  if (modelPromise) return modelPromise;
-  modelPromise = import('kokoro-js')
-    .then(async ({ KokoroTTS }) => {
-      const tts = await KokoroTTS.from_pretrained(KOKORO_MODEL_ID, {
-        dtype: 'q8',
-        device: 'wasm',
-      });
-      return tts as unknown as KokoroInstance;
-    })
-    .catch(() => {
-      modelPromise = null;
-      return null;
-    });
-  return modelPromise;
+function ensureWorker(): Worker | null {
+  if (workerFailed || typeof Worker === 'undefined') return null;
+  if (worker) return worker;
+
+  try {
+    const w = new Worker(new URL('./kokoroWorker.ts', import.meta.url), { type: 'module' });
+    w.onmessage = (event: MessageEvent<WorkerResponse>) => {
+      const msg = event.data;
+      if (!msg || typeof msg.id !== 'number') return;
+      if (msg.type === 'audio' && msg.wav instanceof ArrayBuffer) {
+        clearPending(msg.id, new Blob([msg.wav], { type: 'audio/wav' }));
+      } else {
+        clearPending(msg.id, null);
+      }
+    };
+    w.onerror = () => {
+      workerFailed = true;
+      resetWorker();
+    };
+    worker = w;
+    return w;
+  } catch {
+    workerFailed = true;
+    return null;
+  }
 }
 
 /**
- * Starts downloading & caching Kokoro-82M (q8 WASM, ~86 MB cached once) silently
- * in the background after the user opens Jiya.
+ * Starts downloading & caching Kokoro-82M (q8 WASM) inside a dedicated Web Worker
+ * so the main UI thread, scroll, and 3D hologram never freeze.
  */
 export function preloadKokoro(): void {
-  void loadKokoro();
+  const w = ensureWorker();
+  w?.postMessage({ type: 'preload' });
 }
 
 /**
- * Synthesizes dynamic outside-portfolio replies directly in the browser using
- * the EXACT same `af_heart` Kokoro-82M voice as all 40 pre-rendered /voice/*.ogg clips.
- * Zero API keys, zero daily limits, zero system voice, works identically on Vercel & localhost.
+ * Synthesizes dynamic outside-portfolio replies off the main thread using
+ * the exact same `af_heart` Kokoro-82M voice as all pre-rendered /voice/*.ogg clips.
+ * Times out and cancels cleanly so the UI can never get stuck.
  */
-export async function synthesizeKokoro(text: string): Promise<Blob | null> {
+export function synthesizeKokoro(text: string, signal?: AbortSignal): Promise<Blob | null> {
+  if (signal?.aborted) return Promise.resolve(null);
   const clean = text
     .replace(/Three\.js/gi, 'Three J S')
     .replace(/Node\.js/gi, 'Node J S')
@@ -109,15 +85,36 @@ export async function synthesizeKokoro(text: string): Promise<Blob | null> {
     .replace(/Express\.js/gi, 'Express J S')
     .replace(/\s+/g, ' ')
     .trim();
-  if (!clean) return null;
+  if (!clean) return Promise.resolve(null);
 
-  const tts = await loadKokoro();
-  if (!tts) return null;
+  const w = ensureWorker();
+  if (!w) return Promise.resolve(null);
 
-  try {
-    const out = await tts.generate(clean, { voice: KOKORO_VOICE, speed: KOKORO_SPEED });
-    return encodeMasteredWav(out.audio, out.sampling_rate);
-  } catch {
-    return null;
-  }
+  const id = nextId++;
+  return new Promise<Blob | null>((resolve) => {
+    const onAbort = () => {
+      clearPending(id, null);
+    };
+    const cleanupAbort = () => {
+      signal?.removeEventListener('abort', onAbort);
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    const timer = window.setTimeout(() => {
+      // Terminate a hung worker so subsequent turns recover cleanly.
+      clearPending(id, null);
+      resetWorker();
+    }, SYNTH_TIMEOUT_MS);
+
+    pending.set(id, { resolve, timer, cleanupAbort });
+    try {
+      w.postMessage({ type: 'synthesize', id, text: clean });
+    } catch {
+      clearPending(id, null);
+    }
+  });
+}
+
+export function disposeKokoro(): void {
+  resetWorker();
 }
