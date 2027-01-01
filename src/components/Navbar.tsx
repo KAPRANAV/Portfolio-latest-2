@@ -94,9 +94,37 @@ function SharedMossFilters() {
             <feDisplacementMap in="masked" in2="clumps" scale="1.4" xChannelSelector="R" yChannelSelector="G" />
           </filter>
         ))}
+
+        {/* Realistic gooey metaball filter for the Venom-like liquid pullback hover */}
+        <filter id="venom-liquid-goo" x="-22%" y="-45%" width="144%" height="190%" colorInterpolationFilters="sRGB">
+          <feGaussianBlur in="SourceGraphic" stdDeviation="6.2" result="blur" />
+          <feColorMatrix
+            in="blur"
+            mode="matrix"
+            values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 24 -10"
+            result="goo"
+          />
+          <feComposite in="SourceGraphic" in2="goo" operator="atop" />
+        </filter>
       </defs>
     </svg>
   );
+}
+
+const BLOB_SPECS = [
+  { k: 340, d: 24, wScale: 1.0, hScale: 1.0, opacity: 0.96 },
+  { k: 205, d: 18, wScale: 0.84, hScale: 0.86, opacity: 0.9 },
+  { k: 132, d: 14, wScale: 0.68, hScale: 0.72, opacity: 0.85 },
+  { k: 84, d: 11.2, wScale: 0.52, hScale: 0.58, opacity: 0.8 },
+  { k: 54, d: 9.2, wScale: 0.38, hScale: 0.44, opacity: 0.76 },
+  { k: 38, d: 7.8, wScale: 0.28, hScale: 0.34, opacity: 0.7 },
+] as const;
+
+interface LiquidNode {
+  x: number;
+  v: number;
+  w: number;
+  wv: number;
 }
 
 // Tiny damp sea-moss specks clinging strictly to outer letter corners (clear of centers)
@@ -182,14 +210,107 @@ function PastedTextAlgae({ label, variant }: { label: string; variant: number })
  */
 export function Navbar({ onNavigate }: NavbarProps) {
   const pillRef = useRef<HTMLDivElement>(null);
+  const navRef = useRef<HTMLElement>(null);
   const waterRef = useRef<LiquidWaterHandle>(null);
+  const blobRefs = useRef<Array<HTMLSpanElement | null>>([]);
+  const sheenRef = useRef<HTMLSpanElement | null>(null);
+  const liquidLayerRef = useRef<HTMLDivElement | null>(null);
   const lastLinkPointerRef = useRef<{ x: number; t: number } | null>(null);
   const lastHoveredIdxRef = useRef<number | null>(null);
+  const liquidTargetRef = useRef<{ active: boolean; x: number; w: number }>({
+    active: false,
+    x: 0,
+    w: 76,
+  });
+  const liquidNodesRef = useRef<LiquidNode[]>(
+    BLOB_SPECS.map(() => ({ x: 0, v: 0, w: 76, wv: 0 })),
+  );
+  const liquidAlphaRef = useRef(0);
+  const liquidRafRef = useRef(0);
+  const liquidLastTimeRef = useRef(0);
   const shouldReduce = useReducedMotion();
-  const [hoveredId, setHoveredId] = useState<string | null>(null);
-  const [pullback, setPullback] = useState<{ fromId: string; dir: number; seq: number } | null>(null);
-  const [stretchSeq, setStretchSeq] = useState(0);
   const [menuOpen, setMenuOpen] = useState(false);
+
+  const startLiquidLoop = () => {
+    if (shouldReduce || liquidRafRef.current) return;
+    liquidLastTimeRef.current = performance.now();
+
+    const step = (now: number) => {
+      const dt = Math.min((now - liquidLastTimeRef.current) / 1000, 0.032);
+      liquidLastTimeRef.current = now;
+      const target = liquidTargetRef.current;
+      const nodes = liquidNodesRef.current;
+
+      // Smooth fade in/out of the entire liquid cluster.
+      const wantAlpha = target.active ? 1 : 0;
+      const alphaRate = target.active ? 14 : 9.5;
+      liquidAlphaRef.current += (wantAlpha - liquidAlphaRef.current) * Math.min(1, dt * alphaRate);
+      if (liquidLayerRef.current) {
+        liquidLayerRef.current.style.opacity = String(liquidAlphaRef.current);
+      }
+
+      let maxMotion = Math.abs(wantAlpha - liquidAlphaRef.current);
+      const head = nodes[0];
+
+      for (let i = 0; i < BLOB_SPECS.length; i++) {
+        const spec = BLOB_SPECS[i];
+        const node = nodes[i];
+        // Head tracks target link; trailing nodes follow the leader like sticky water/Venom.
+        const goalX = i === 0 ? target.x : nodes[i - 1].x;
+        const goalW = target.w * spec.wScale;
+
+        const fx = (goalX - node.x) * spec.k - node.v * spec.d;
+        node.v += fx * dt;
+        node.x += node.v * dt;
+
+        const fw = (goalW - node.w) * (spec.k * 0.9) - node.wv * (spec.d * 0.95);
+        node.wv += fw * dt;
+        node.w = Math.max(12, node.w + node.wv * dt);
+
+        maxMotion = Math.max(maxMotion, Math.abs(goalX - node.x), Math.abs(node.v) * 0.05);
+
+        const el = blobRefs.current[i];
+        if (!el) continue;
+
+        // Volume-preserving liquid thinning: stretched tendrils narrow in the middle, then fatten on snap-back.
+        const stretch = i === 0 ? Math.min(0.45, Math.abs(head.v) * 0.00055) : Math.min(1, Math.abs(node.x - head.x) / 95);
+        const hScale =
+          i === 0
+            ? Math.max(0.76, 1 - stretch * 0.34)
+            : Math.max(0.22, spec.hScale * (1 - stretch * 0.56));
+        const wStretch = i === 0 ? node.w * (1 + stretch * 0.24) : node.w * (1 + stretch * 0.32);
+
+        el.style.width = `${wStretch.toFixed(1)}px`;
+        el.style.transform = `translate3d(${(node.x - wStretch * 0.5).toFixed(2)}px, -50%, 0) scaleY(${hScale.toFixed(3)})`;
+      }
+
+      // Crisp specular highlight riding strictly on the primary water head.
+      if (sheenRef.current) {
+        const speedStretch = Math.min(0.32, Math.abs(head.v) * 0.00048);
+        const sheenW = head.w * (1 + speedStretch * 0.2);
+        const sheenH = Math.max(0.8, 1 - speedStretch * 0.26);
+        sheenRef.current.style.width = `${sheenW.toFixed(1)}px`;
+        sheenRef.current.style.transform = `translate3d(${(head.x - sheenW * 0.5).toFixed(2)}px, -50%, 0) scaleY(${sheenH.toFixed(3)})`;
+        sheenRef.current.style.opacity = String(liquidAlphaRef.current);
+      }
+
+      if (maxMotion > 0.08 || target.active) {
+        liquidRafRef.current = window.requestAnimationFrame(step);
+      } else {
+        liquidRafRef.current = 0;
+        if (liquidLayerRef.current) liquidLayerRef.current.style.opacity = '0';
+        if (sheenRef.current) sheenRef.current.style.opacity = '0';
+      }
+    };
+
+    liquidRafRef.current = window.requestAnimationFrame(step);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (liquidRafRef.current) window.cancelAnimationFrame(liquidRafRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -200,8 +321,26 @@ export function Navbar({ onNavigate }: NavbarProps) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [menuOpen]);
 
+  const moveLiquidToElement = (el: HTMLElement, snapIfHidden = false) => {
+    if (!navRef.current) return;
+    const navRect = navRef.current.getBoundingClientRect();
+    const elRect = el.getBoundingClientRect();
+    if (!navRect.width || !elRect.width) return;
+
+    const cx = elRect.left - navRect.left + elRect.width * 0.5;
+    const w = elRect.width + 6;
+    const wasHidden = !liquidTargetRef.current.active && liquidAlphaRef.current < 0.08;
+    liquidTargetRef.current = { active: true, x: cx, w };
+
+    if (snapIfHidden && wasHidden) {
+      for (let i = 0; i < BLOB_SPECS.length; i++) {
+        liquidNodesRef.current[i] = { x: cx, v: 0, w: w * BLOB_SPECS[i].wScale, wv: 0 };
+      }
+    }
+    startLiquidLoop();
+  };
+
   const handleLinkEnter = (id: string, e: PointerEvent<HTMLAnchorElement>) => {
-    const prevId = hoveredId;
     const prevNorm = lastLinkPointerRef.current?.x ?? null;
     const nextIdx = NAV_LINKS.findIndex((l) => l.id === id);
     const prevIdx = lastHoveredIdxRef.current;
@@ -210,13 +349,12 @@ export function Navbar({ onNavigate }: NavbarProps) {
         ? Math.sign(nextIdx - prevIdx)
         : 1;
 
-    setHoveredId(id);
     if (nextIdx !== -1) {
-      if (prevId && prevId !== id && prevId !== 'brand') {
-        setPullback((p) => ({ fromId: prevId, dir, seq: (p?.seq ?? 0) + 1 }));
-        setStretchSeq((n) => n + 1);
-      }
+      moveLiquidToElement(e.currentTarget, true);
       lastHoveredIdxRef.current = nextIdx;
+    } else {
+      liquidTargetRef.current.active = false;
+      startLiquidLoop();
     }
 
     if (shouldReduce || !pillRef.current) return;
@@ -226,11 +364,11 @@ export function Navbar({ onNavigate }: NavbarProps) {
     const wakeDir = prevNorm !== null ? Math.sign(midNorm - prevNorm) || dir : dir;
     lastLinkPointerRef.current = { x: midNorm, t: performance.now() };
 
-    // Liquid pullback physics: draw water back from departing link and crest at new link.
+    // Synchronized pullback wave in the aquarium water below the link.
     if (prevNorm !== null && Math.abs(midNorm - prevNorm) > 0.02) {
-      waterRef.current?.wake(prevNorm, wakeDir * 3.4, -0.5);
+      waterRef.current?.wake(prevNorm, wakeDir * 3.8, -0.58);
     }
-    waterRef.current?.wake(midNorm, wakeDir * 2.8, 0.72);
+    waterRef.current?.wake(midNorm, wakeDir * 3.0, 0.8);
   };
 
   const handleLinkMove = (e: PointerEvent<HTMLAnchorElement>) => {
@@ -241,10 +379,10 @@ export function Navbar({ onNavigate }: NavbarProps) {
     const now = performance.now();
     const prev = lastLinkPointerRef.current;
     waterRef.current?.setPointer(nx, ny);
-    if (prev && now - prev.t > 18) {
+    if (prev && now - prev.t > 16) {
       const vx = ((nx - prev.x) * pillRect.width) / Math.max(10, now - prev.t);
       if (Math.abs(vx) > 0.03) {
-        waterRef.current?.wake(nx, vx * 5.2, -0.18);
+        waterRef.current?.wake(nx, vx * 5.6, -0.2);
       }
       lastLinkPointerRef.current = { x: nx, t: now };
     }
@@ -256,8 +394,8 @@ export function Navbar({ onNavigate }: NavbarProps) {
   };
 
   const handlePillLeave = () => {
-    setHoveredId(null);
-    setPullback(null);
+    liquidTargetRef.current.active = false;
+    startLiquidLoop();
     lastHoveredIdxRef.current = null;
     lastLinkPointerRef.current = null;
     waterRef.current?.setPointer(null, null);
@@ -307,67 +445,69 @@ export function Navbar({ onNavigate }: NavbarProps) {
             <PastedTextAlgae label={PROFILE.name} variant={0} />
           </a>
 
-          <nav aria-label="Primary" className="relative z-10 hidden md:flex items-center gap-1.5">
-            {NAV_LINKS.map((link, idx) => {
-              const isHovered = hoveredId === link.id;
-              return (
-                <a
-                  key={link.id}
-                  href={`#${link.id}`}
-                  onPointerEnter={(e) => handleLinkEnter(link.id, e)}
-                  onPointerMove={handleLinkMove}
-                  onPointerLeave={handleLinkLeave}
-                  onFocus={() => setHoveredId(link.id)}
-                  onBlur={() => setHoveredId(null)}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    handleClick(link.id);
-                  }}
-                  className="relative px-4 py-2 text-[0.9375rem] font-medium text-white hover:text-white rounded-full whitespace-nowrap transition-transform duration-100 will-change-transform"
+          <nav ref={navRef} aria-label="Primary" className="relative z-10 hidden md:flex items-center gap-1.5">
+            {/* Gooey Venom-like liquid metaball pullback layer (strictly behind crisp text) */}
+            {!shouldReduce && (
+              <>
+                <div
+                  ref={liquidLayerRef}
+                  aria-hidden="true"
+                  style={{ filter: 'url(#venom-liquid-goo)', opacity: 0 }}
+                  className="pointer-events-none absolute inset-0 z-0 transition-opacity duration-75"
                 >
-                  {/* Trailing liquid pullback meniscus that snaps toward the next hovered link */}
-                  <AnimatePresence>
-                    {pullback && pullback.fromId === link.id && !shouldReduce && (
-                      <motion.span
-                        key={`pull-${pullback.seq}`}
-                        initial={{ opacity: 0.52, scaleX: 1.05, scaleY: 0.94, x: 0 }}
-                        animate={{
-                          opacity: 0,
-                          scaleX: 0.34,
-                          scaleY: 0.72,
-                          x: pullback.dir * 26,
-                        }}
-                        exit={{ opacity: 0 }}
-                        transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-                        className="pointer-events-none liquid-glass-droplet absolute inset-0 rounded-full -z-20"
-                      />
-                    )}
-                  </AnimatePresence>
+                  {BLOB_SPECS.map((spec, i) => (
+                    <span
+                      key={i}
+                      ref={(el) => {
+                        blobRefs.current[i] = el;
+                      }}
+                      style={{
+                        opacity: spec.opacity,
+                        background:
+                          'radial-gradient(120% 110% at 50% 24%, rgba(120, 224, 255, 0.32) 0%, rgba(28, 146, 198, 0.38) 52%, rgba(8, 62, 98, 0.48) 100%)',
+                      }}
+                      className="absolute left-0 top-1/2 h-[38px] rounded-full will-change-transform"
+                    />
+                  ))}
+                </div>
 
-                  {/* Fast, fluid elastic droplet with horizontal surface-tension stretch */}
-                  {isHovered && (
-                    <motion.span
-                      layoutId="liquid-droplet"
-                      transition={{ type: 'spring', stiffness: 560, damping: 28, mass: 0.46 }}
-                      className="liquid-glass-droplet absolute inset-0 rounded-full -z-10 will-change-transform"
-                    >
-                      {!shouldReduce && (
-                        <motion.span
-                          key={stretchSeq}
-                          initial={{ scaleX: 1.24, scaleY: 0.88 }}
-                          animate={{ scaleX: [1.24, 0.95, 1], scaleY: [0.88, 1.05, 1] }}
-                          transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-                          className="absolute inset-0 rounded-full bg-gradient-to-b from-white/18 via-transparent to-cyan-200/12"
-                        />
-                      )}
-                    </motion.span>
-                  )}
-                  <span className="relative z-10">
-                    <PastedTextAlgae label={link.label} variant={idx + 1} />
-                  </span>
-                </a>
-              );
-            })}
+                {/* Un-blurred wet glass specular highlight tracking the leading droplet */}
+                <span
+                  ref={sheenRef}
+                  aria-hidden="true"
+                  style={{
+                    opacity: 0,
+                    background:
+                      'linear-gradient(180deg, rgba(255,255,255,0.24) 0%, rgba(180,238,255,0.04) 44%, rgba(40,185,235,0.14) 100%)',
+                    boxShadow:
+                      'inset 0 1px 0 rgba(255,255,255,0.44), inset 0 -1px 2px rgba(72,210,255,0.34), 0 4px 16px rgba(6,34,56,0.34)',
+                  }}
+                  className="pointer-events-none absolute left-0 top-1/2 z-[1] h-[38px] rounded-full border border-white/25 will-change-transform"
+                />
+              </>
+            )}
+
+            {NAV_LINKS.map((link, idx) => (
+              <a
+                key={link.id}
+                href={`#${link.id}`}
+                onPointerEnter={(e) => handleLinkEnter(link.id, e)}
+                onPointerMove={handleLinkMove}
+                onPointerLeave={handleLinkLeave}
+                onFocus={(e) => moveLiquidToElement(e.currentTarget, true)}
+                onBlur={() => {
+                  liquidTargetRef.current.active = false;
+                  startLiquidLoop();
+                }}
+                onClick={(e) => {
+                  e.preventDefault();
+                  handleClick(link.id);
+                }}
+                className="relative z-10 px-4 py-2 text-[0.9375rem] font-medium text-white hover:text-white rounded-full whitespace-nowrap"
+              >
+                <PastedTextAlgae label={link.label} variant={idx + 1} />
+              </a>
+            ))}
           </nav>
 
           <button
