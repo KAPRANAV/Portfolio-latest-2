@@ -95,26 +95,6 @@ function getPreferredSpeechLang(): string {
   return 'en-US';
 }
 
-function pickEnglishVoice(): SpeechSynthesisVoice | null {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
-  const voices = window.speechSynthesis.getVoices();
-  if (!voices.length) return null;
-
-  const patterns = [
-    /microsoft ana|microsoft aria|microsoft jenny|microsoft zira/i,
-    /samantha|karen|tessa|victoria|moira/i,
-    /google us english|google uk english female/i,
-    /female|zira|heera|susan|hazel|siri/i,
-  ];
-
-  for (const re of patterns) {
-    const match = voices.find((v) => v.lang.toLowerCase().startsWith('en') && re.test(v.name));
-    if (match) return match;
-  }
-
-  return voices.find((v) => v.lang.toLowerCase().startsWith('en')) ?? voices[0] ?? null;
-}
-
 function pickRecorderMime(): string {
   if (typeof MediaRecorder === 'undefined') return '';
   for (const mime of ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus']) {
@@ -129,7 +109,6 @@ export function createAIVoice() {
     webkitSpeechRecognition?: SpeechRecCtor;
   };
   const RecCtor = win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
-  const canSpeak = typeof window !== 'undefined' && 'speechSynthesis' in window;
   const canRecord =
     typeof navigator !== 'undefined' &&
     Boolean(navigator.mediaDevices?.getUserMedia) &&
@@ -250,65 +229,27 @@ export function createAIVoice() {
       speakFallbackTimer = null;
     }
     stopAudio();
-    if (canSpeak) window.speechSynthesis.cancel();
   };
 
   const setMuted = (nextMuted: boolean): void => {
     muted = nextMuted;
     if (muted) {
       stopAudio();
-      if (canSpeak) window.speechSynthesis.cancel();
     }
   };
 
-  const speakBrowserFallback = (
+  // Never fall back to the OS/browser system voice — show synced captions silently if neural audio is unavailable.
+  const playSilentCaption = (
     text: string,
     hooks?: { onStart?: () => void; onEnd?: () => void },
   ): void => {
-    const estimatedMs = Math.max(1500, Math.min(6200, text.length * 56));
-
-    if (!canSpeak || muted) {
-      lastSpeakStartedAt = performance.now();
-      hooks?.onStart?.();
-      speakFallbackTimer = window.setTimeout(() => {
-        speakFallbackTimer = null;
-        if (!destroyed) hooks?.onEnd?.();
-      }, estimatedMs);
-      return;
-    }
-
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = 'en-US';
-    utterance.pitch = 1.12;
-    utterance.rate = 1.04;
-    const voice = pickEnglishVoice();
-    if (voice) utterance.voice = voice;
-
-    let ended = false;
-    const finish = (): void => {
-      if (ended) return;
-      ended = true;
-      if (speakFallbackTimer !== null) {
-        window.clearTimeout(speakFallbackTimer);
-        speakFallbackTimer = null;
-      }
+    const estimatedMs = Math.max(1500, Math.min(5600, text.length * 52));
+    lastSpeakStartedAt = performance.now();
+    hooks?.onStart?.();
+    speakFallbackTimer = window.setTimeout(() => {
+      speakFallbackTimer = null;
       if (!destroyed) hooks?.onEnd?.();
-    };
-
-    utterance.onstart = () => {
-      lastSpeakStartedAt = performance.now();
-      if (!destroyed) hooks?.onStart?.();
-    };
-    utterance.onend = finish;
-    utterance.onerror = finish;
-    speakFallbackTimer = window.setTimeout(finish, estimatedMs + 2600);
-
-    try {
-      window.speechSynthesis.resume();
-      window.speechSynthesis.speak(utterance);
-    } catch {
-      finish();
-    }
+    }, estimatedMs);
   };
 
   const playBlob = (
@@ -338,7 +279,7 @@ export function createAIVoice() {
 
     audio.play().catch(() => {
       stopAudio();
-      speakBrowserFallback(fallbackText, hooks);
+      playSilentCaption(fallbackText, hooks);
     });
   };
 
@@ -365,7 +306,7 @@ export function createAIVoice() {
     stopSpeaking();
 
     if (muted) {
-      speakBrowserFallback(payload.en, hooks);
+      playSilentCaption(payload.en, hooks);
       return;
     }
 
@@ -392,7 +333,7 @@ export function createAIVoice() {
         if (destroyed || synthAbort !== ac) return;
         synthAbort = null;
         if (!blob) {
-          speakBrowserFallback(payload.en, hooks);
+          playSilentCaption(payload.en, hooks);
           return;
         }
         audioCache.set(key, blob);
@@ -401,7 +342,7 @@ export function createAIVoice() {
       return;
     }
 
-    // 2. Dynamic neural TTS via /api/tts (local Kokoro -> cloud Groq Orpheus).
+    // 2. Dynamic neural anime-girl TTS via /api/tts (never system voice).
     const key = `tts:${payload.en}`;
     const cached = audioCache.get(key);
     if (cached) {
@@ -422,7 +363,7 @@ export function createAIVoice() {
         if (destroyed || synthAbort !== ac) return;
         synthAbort = null;
         if (!blob) {
-          speakBrowserFallback(payload.en, hooks);
+          playSilentCaption(payload.en, hooks);
           return;
         }
         audioCache.set(key, blob);

@@ -1,7 +1,10 @@
+import { GoogleGenAI } from '@google/genai';
+
 const XAI_API_URL = 'https://api.x.ai/v1/chat/completions';
 const XAI_MODEL = process.env.XAI_MODEL || 'grok-3-mini-fast';
 const GROQ_API_URL = 'https://api.groq.com/openai/v1/chat/completions';
 const GROQ_MODEL = process.env.GROQ_MODEL || 'openai/gpt-oss-20b';
+const GEMINI_CHAT_MODEL = process.env.GEMINI_CHAT_MODEL || 'gemini-3.6-flash';
 
 const SYSTEM_PROMPT = [
   "You are Jiya, K A Pranav's friendly, sharp, natural-sounding AI assistant on his developer portfolio.",
@@ -64,8 +67,10 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
 
   const groqKey = process.env.GROQ_API_KEY?.trim();
   const xaiKey = process.env.XAI_API_KEY?.trim();
-  const apiKey = groqKey || xaiKey;
-  if (!apiKey) {
+  const geminiKey = process.env.GEMINI_API_KEY?.trim();
+  const primaryKey = groqKey || xaiKey;
+  const hasGemini = Boolean(geminiKey && geminiKey !== 'MY_GEMINI_API_KEY');
+  if (!primaryKey && !hasGemini) {
     res.status(503).json({ error: 'API key not configured on Vercel' });
     return;
   }
@@ -100,61 +105,72 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
     .slice(-6)
     .map((m) => ({ role: m.role, content: m.content.trim().slice(0, 400) }));
 
-  const useGroq = Boolean(groqKey) || apiKey.startsWith('gsk_');
-  const apiUrl = useGroq ? GROQ_API_URL : XAI_API_URL;
-  const model = useGroq ? GROQ_MODEL : XAI_MODEL;
-  const provider = useGroq ? 'Groq' : 'Grok';
+  let reply: string | undefined;
 
-  try {
-    const upstream = await fetch(apiUrl, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model,
-        ...(useGroq && model.includes('gpt-oss') ? { reasoning_effort: 'low' } : {}),
-        temperature: 0.45,
-        max_tokens: 180,
-        messages: [
-          { role: 'system', content: SYSTEM_PROMPT },
-          ...history,
-          { role: 'user', content: message },
-        ],
-      }),
-      signal: AbortSignal.timeout(20000),
-    });
+  if (primaryKey) {
+    const useGroq = Boolean(groqKey) || primaryKey.startsWith('gsk_');
+    const apiUrl = useGroq ? GROQ_API_URL : XAI_API_URL;
+    const model = useGroq ? GROQ_MODEL : XAI_MODEL;
 
-    if (!upstream.ok) {
-      const rawErr = await upstream.text();
-      let detail = `${provider} API request failed`;
-      try {
-        const parsed = JSON.parse(rawErr) as { error?: string | { message?: string } };
-        if (typeof parsed.error === 'string') detail = parsed.error;
-        else if (parsed.error?.message) detail = parsed.error.message;
-      } catch {
-        if (rawErr) detail = rawErr.slice(0, 200);
+    try {
+      const upstream = await fetch(apiUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${primaryKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model,
+          ...(useGroq && model.includes('gpt-oss') ? { reasoning_effort: 'low' } : {}),
+          temperature: 0.45,
+          max_tokens: 180,
+          messages: [
+            { role: 'system', content: SYSTEM_PROMPT },
+            ...history,
+            { role: 'user', content: message },
+          ],
+        }),
+        signal: AbortSignal.timeout(15000),
+      });
+
+      if (upstream.ok) {
+        const data = (await upstream.json()) as {
+          choices?: Array<{ message?: { content?: string } }>;
+        };
+        reply = data.choices?.[0]?.message?.content?.trim();
       }
-      res.status(upstream.status).json({ error: detail.split(apiKey).join('[redacted]') });
-      return;
+    } catch {
+      // Fall through to Gemini if configured.
     }
-
-    const data = (await upstream.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    const reply = data.choices?.[0]?.message?.content?.trim();
-    if (!reply) {
-      res.status(502).json({ error: `Empty response from ${provider}` });
-      return;
-    }
-
-    res.status(200).json({
-      reply,
-      section: detectSection(message),
-      farewell: /\b(bye|goodbye|see you|see ya|stop ai|go to sleep)\b/i.test(message),
-    });
-  } catch {
-    res.status(502).json({ error: `Failed to reach ${provider} API` });
   }
+
+  if (!reply && hasGemini && geminiKey) {
+    try {
+      const ai = new GoogleGenAI({ apiKey: geminiKey });
+      const transcriptContext = history
+        .map((m) => `${m.role === 'user' ? 'User' : 'Jiya'}: ${m.content}`)
+        .join('\n');
+      const prompt = transcriptContext
+        ? `${SYSTEM_PROMPT}\n\nRecent conversation:\n${transcriptContext}\nUser: ${message}\nJiya:`
+        : `${SYSTEM_PROMPT}\n\nUser: ${message}\nJiya:`;
+      const interaction = await ai.interactions.create({
+        model: GEMINI_CHAT_MODEL,
+        input: prompt,
+      });
+      reply = (interaction as unknown as { output_text?: string }).output_text?.trim();
+    } catch {
+      // Handled below.
+    }
+  }
+
+  if (!reply) {
+    res.status(502).json({ error: 'AI chat request failed' });
+    return;
+  }
+
+  res.status(200).json({
+    reply,
+    section: detectSection(message),
+    farewell: /\b(bye|goodbye|see you|see ya|stop ai|go to sleep)\b/i.test(message),
+  });
 }

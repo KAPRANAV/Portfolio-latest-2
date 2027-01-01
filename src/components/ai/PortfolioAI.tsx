@@ -522,7 +522,8 @@ export function PortfolioAI({ onNavigate }: PortfolioAIProps) {
       const isSimpleLocalIntent =
         Boolean(localMatch.audioUrl) &&
         localMatch.audioUrl !== '/voice/fallback.ogg' &&
-        transcript.split(/\s+/).length <= 8;
+        transcript.split(/\s+/).length <= 12 &&
+        !/\b(and also|explain|why|how does)\b/i.test(transcript);
       if (isSimpleLocalIntent) {
         speechText = localMatch.speech;
         audioUrl = localMatch.audioUrl;
@@ -815,10 +816,6 @@ export function PortfolioAI({ onNavigate }: PortfolioAIProps) {
   }, []);
 
   const handleStartAI = useCallback(() => {
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.getVoices();
-      window.speechSynthesis.resume();
-    }
     setActive(true);
     openFnRef.current?.();
   }, []);

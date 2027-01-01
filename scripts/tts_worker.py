@@ -39,6 +39,27 @@ CLIPS = {
     "about": "Pranav is a Full Stack Developer from Thiruvananthapuram, Kerala. He builds full-stack MERN apps, Python AI tools, and interactive three D web experiences.",
     "thanks": "You're welcome! Let me know if there's anything else I can help with.",
     "fallback": "I can tell you about Pranav's projects, skills, experience, education, or contact info. Feel free to ask me anything else too.",
+    # Specific single-fact resume clips (instant 0 ms Kokoro playback on both localhost & Vercel).
+    "phone": "His phone number is plus nine one, seven nine zero seven four eight two three eight one.",
+    "email": "His email address is k a pranav zero one one at gmail dot com.",
+    "github": "His GitHub profile is github dot com slash K A Pranav.",
+    "linkedin": "His LinkedIn profile is linked right in the contact section.",
+    "resume": "You can download his resume using the Download Resume button on the page.",
+    "cgpa": "His CGPA is seven point six two out of ten.",
+    "college": "He studied at MGM Polytechnic College in Kilimanoor, Trivandrum, Kerala, India.",
+    "grad_year": "He completed his Diploma in Computer Engineering from 2023 to 2025.",
+    "degree": "He holds a Diploma in Computer Engineering.",
+    "certifications": "He has two certifications: Web Development using Python Django from IPCS Global, and a Front-End Development Internship Certification from White Track Technologies.",
+    "location": "He is from Thiruvananthapuram, Kerala, India.",
+    "role": "He is a Full Stack Developer.",
+    "luminar": "At Luminar Technolab in Trivandrum, he was a MERN Stack Web Development Intern from July 2025 to February 2026.",
+    "whitetrack": "At White Track Technologies, he was a Frontend Development Intern in November 2024, focusing on HTML5, CSS3, and Bootstrap.",
+    "database": "He uses MongoDB for application databases, and ChromaDB for vector storage.",
+    "backend": "His backend skills are Node J S and Express J S.",
+    "frontend": "His frontend skills include React J S, Tailwind CSS, HTML5, CSS3, Bootstrap, and Three J S.",
+    "tools": "His tools and platforms are Git, GitHub, VS Code, Figma, Claude, and Google Antigravity.",
+    "languages": "His resume lists JavaScript, and his portfolio also includes TypeScript and Python.",
+    "summary": "Computer Engineering graduate building full-stack web apps with React J S, Node J S, Express J S, and MongoDB, alongside practical AI tools in Python.",
 }
 
 
@@ -118,9 +139,13 @@ def generate_all(kokoro: Kokoro, voice_blend: np.ndarray):
             os.remove(os.path.join(DEFAULT_OUT_DIR, name))
 
     total = 0
+    only_missing = "--missing-only" in sys.argv
     for clip_id, text in CLIPS.items():
-        data, dur = synth_ogg_bytes(kokoro, voice_blend, text)
         out_path = os.path.join(DEFAULT_OUT_DIR, f"{clip_id}.ogg")
+        if only_missing and os.path.exists(out_path):
+            total += os.path.getsize(out_path)
+            continue
+        data, dur = synth_ogg_bytes(kokoro, voice_blend, text)
         with open(out_path, "wb") as f:
             f.write(data)
         total += len(data)

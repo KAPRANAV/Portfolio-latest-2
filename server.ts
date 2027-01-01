@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { GoogleGenAI } from '@google/genai';
 import express from 'express';
 import { spawn, type ChildProcessByStdio } from 'child_process';
 import fs from 'fs';
@@ -19,6 +20,61 @@ const GROQ_STT_MODEL = process.env.GROQ_STT_MODEL || 'whisper-large-v3-turbo';
 const GROQ_TTS_URL = 'https://api.groq.com/openai/v1/audio/speech';
 const GROQ_TTS_MODEL = process.env.GROQ_TTS_MODEL || 'canopylabs/orpheus-v1-english';
 const GROQ_TTS_VOICE = process.env.GROQ_TTS_VOICE || 'autumn';
+const GEMINI_CHAT_MODEL = process.env.GEMINI_CHAT_MODEL || 'gemini-3.6-flash';
+const GEMINI_TTS_MODEL = process.env.GEMINI_TTS_MODEL || 'gemini-2.5-flash-preview-tts';
+const GEMINI_TTS_VOICE = process.env.GEMINI_TTS_VOICE || 'achernar';
+
+function pcmToWav(pcm: Buffer, sampleRate = 24000, channels = 1, bitDepth = 16): Buffer {
+  const header = Buffer.alloc(44);
+  const byteRate = (sampleRate * channels * bitDepth) / 8;
+  const blockAlign = (channels * bitDepth) / 8;
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + pcm.length, 4);
+  header.write('WAVE', 8);
+  header.write('fmt ', 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(channels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(byteRate, 28);
+  header.writeUInt16LE(blockAlign, 32);
+  header.writeUInt16LE(bitDepth, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([header, pcm]);
+}
+
+async function synthesizeWithGemini(text: string, apiKey: string): Promise<Buffer | null> {
+  const ai = new GoogleGenAI({ apiKey });
+  const interaction = await ai.interactions.create({
+    model: GEMINI_TTS_MODEL,
+    input: `Say in a bright, sweet, cheerful young anime-assistant girl voice: ${text}`,
+    response_modalities: ['audio'],
+    generation_config: {
+      speech_config: [{ voice: GEMINI_TTS_VOICE, language: 'en-US' }],
+    },
+  });
+  const steps = (interaction as unknown as {
+    steps?: Array<{
+      type?: string;
+      content?: Array<{ type?: string; data?: string; mime_type?: string }>;
+    }>;
+  }).steps;
+  for (const step of steps ?? []) {
+    if (step.type !== 'model_output') continue;
+    for (const part of step.content ?? []) {
+      if (part.type === 'audio' && part.data) {
+        const raw = Buffer.from(part.data, 'base64');
+        const mime = (part.mime_type || '').toLowerCase();
+        if (mime.includes('wav')) return raw;
+        const rateMatch = mime.match(/rate=(\d+)/);
+        const rate = rateMatch ? Number(rateMatch[1]) : 24000;
+        return pcmToWav(raw, rate);
+      }
+    }
+  }
+  return null;
+}
 const STT_DOMAIN_PROMPT =
   'K A Pranav, Jiya, StudyAI, RAG-Application, ChromaDB, Three.js, MERN, Luminar Technolab, White Track Technologies, MGM Polytechnic College, CGPA, Thiruvananthapuram, Groq LLM, Rapier3D, GitHub, LinkedIn.';
 
@@ -224,16 +280,13 @@ async function startServer() {
   app.post('/api/chat', express.json({ limit: '32kb' }), async (req, res) => {
     const groqKey = process.env.GROQ_API_KEY?.trim();
     const xaiKey = process.env.XAI_API_KEY?.trim();
+    const geminiKey = process.env.GEMINI_API_KEY?.trim();
     const apiKey = groqKey || xaiKey;
-    if (!apiKey) {
+    const hasGemini = Boolean(geminiKey && geminiKey !== 'MY_GEMINI_API_KEY');
+    if (!apiKey && !hasGemini) {
       res.status(503).json({ error: 'API key not configured' });
       return;
     }
-
-    const useGroq = Boolean(groqKey) || apiKey.startsWith('gsk_');
-    const apiUrl = useGroq ? GROQ_API_URL : XAI_API_URL;
-    const model = useGroq ? GROQ_MODEL : XAI_MODEL;
-    const provider = useGroq ? 'Groq' : 'Grok';
 
     const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
     if (!message || message.length > 500) {
@@ -256,60 +309,80 @@ async function startServer() {
         content: m.content.trim().slice(0, 400),
       }));
 
-    try {
-      const upstream = await fetch(apiUrl, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          model,
-          ...(useGroq && model.includes('gpt-oss') ? { reasoning_effort: 'low' } : {}),
-          temperature: 0.45,
-          max_tokens: 180,
-          messages: [
-            { role: 'system', content: SYSTEM_PROMPT },
-            ...history,
-            { role: 'user', content: message },
-          ],
-        }),
-        signal: AbortSignal.timeout(20000),
-      });
+    let reply: string | undefined;
 
-      if (!upstream.ok) {
-        const rawErr = await upstream.text();
-        let detail = `${provider} API request failed`;
-        try {
-          const parsed = JSON.parse(rawErr) as { error?: string | { message?: string } };
-          if (typeof parsed.error === 'string') detail = parsed.error;
-          else if (parsed.error?.message) detail = parsed.error.message;
-        } catch {
-          if (rawErr) detail = rawErr.slice(0, 200);
+    // 1. Try Groq (fastest ~500ms) or xAI Grok.
+    if (apiKey) {
+      const useGroq = Boolean(groqKey) || apiKey.startsWith('gsk_');
+      const apiUrl = useGroq ? GROQ_API_URL : XAI_API_URL;
+      const model = useGroq ? GROQ_MODEL : XAI_MODEL;
+      const provider = useGroq ? 'Groq' : 'Grok';
+
+      try {
+        const upstream = await fetch(apiUrl, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            model,
+            ...(useGroq && model.includes('gpt-oss') ? { reasoning_effort: 'low' } : {}),
+            temperature: 0.45,
+            max_tokens: 180,
+            messages: [
+              { role: 'system', content: SYSTEM_PROMPT },
+              ...history,
+              { role: 'user', content: message },
+            ],
+          }),
+          signal: AbortSignal.timeout(15000),
+        });
+
+        if (upstream.ok) {
+          const data = (await upstream.json()) as {
+            choices?: Array<{ message?: { content?: string } }>;
+          };
+          reply = data.choices?.[0]?.message?.content?.trim();
+        } else {
+          const rawErr = await upstream.text();
+          console.error(`[chat] ${provider} HTTP ${upstream.status}: ${rawErr.split(apiKey).join('[redacted]').slice(0, 180)}`);
         }
-        const safeDetail = detail.split(apiKey).join('[redacted]');
-        console.error(`[chat] ${provider} HTTP ${upstream.status}: ${safeDetail}`);
-        res.status(upstream.status).json({ error: safeDetail });
-        return;
+      } catch {
+        // Fall through to Gemini if configured.
       }
-
-      const data = (await upstream.json()) as {
-        choices?: Array<{ message?: { content?: string } }>;
-      };
-      const reply = data.choices?.[0]?.message?.content?.trim();
-      if (!reply) {
-        res.status(502).json({ error: `Empty response from ${provider}` });
-        return;
-      }
-
-      res.json({
-        reply,
-        section: detectSection(message),
-        farewell: /\b(bye|goodbye|see you|see ya|stop ai|go to sleep)\b/i.test(message),
-      });
-    } catch {
-      res.status(502).json({ error: `Failed to reach ${provider} API` });
     }
+
+    // 2. Fallback to Gemini Flash when GEMINI_API_KEY is configured.
+    if (!reply && hasGemini && geminiKey) {
+      try {
+        const ai = new GoogleGenAI({ apiKey: geminiKey });
+        const transcriptContext = history
+          .map((m: { role: 'user' | 'assistant'; content: string }) => `${m.role === 'user' ? 'User' : 'Jiya'}: ${m.content}`)
+          .join('\n');
+        const prompt = transcriptContext
+          ? `${SYSTEM_PROMPT}\n\nRecent conversation:\n${transcriptContext}\nUser: ${message}\nJiya:`
+          : `${SYSTEM_PROMPT}\n\nUser: ${message}\nJiya:`;
+        const interaction = await ai.interactions.create({
+          model: GEMINI_CHAT_MODEL,
+          input: prompt,
+        });
+        reply = (interaction as unknown as { output_text?: string }).output_text?.trim();
+      } catch (err) {
+        console.error('[chat] Gemini error:', err instanceof Error ? err.message : err);
+      }
+    }
+
+    if (!reply) {
+      res.status(502).json({ error: 'AI chat request failed' });
+      return;
+    }
+
+    res.json({
+      reply,
+      section: detectSection(message),
+      farewell: /\b(bye|goodbye|see you|see ya|stop ai|go to sleep)\b/i.test(message),
+    });
   });
 
   app.post('/api/stt', express.raw({ type: '*/*', limit: '4mb' }), async (req, res) => {
@@ -375,7 +448,21 @@ async function startServer() {
       return;
     }
 
-    // 1. Fast cloud neural TTS via Groq Orpheus (~450ms) when key & model terms are enabled.
+    // 1. Fast cloud neural anime-girl TTS via Gemini (when GEMINI_API_KEY is configured).
+    const geminiKey = process.env.GEMINI_API_KEY?.trim();
+    if (geminiKey && geminiKey !== 'MY_GEMINI_API_KEY') {
+      try {
+        const wav = await synthesizeWithGemini(trimForOrpheus(text), geminiKey);
+        if (wav) {
+          res.status(200).type('audio/wav').send(wav);
+          return;
+        }
+      } catch (err) {
+        console.error('[tts] Gemini error:', err instanceof Error ? err.message : err);
+      }
+    }
+
+    // 2. Fast cloud neural TTS via Groq Orpheus (~470ms) when terms are accepted.
     const groqKey = process.env.GROQ_API_KEY?.trim() || process.env.XAI_API_KEY?.trim();
     if (groqKey && groqKey.startsWith('gsk_') && Date.now() >= orpheusRetryAt) {
       try {

@@ -135,6 +135,7 @@ export function answerPortfolioQuery(raw: string): PortfolioAIReply {
   if (/\b(phone|mobile|cell|number|call|whatsapp|telephone)\b/.test(q)) {
     return {
       speech: 'His phone number is plus nine one, seven nine zero seven four eight two three eight one.',
+      audioUrl: '/voice/phone.ogg',
       animation: 'Agree_Gesture',
       section: 'contact',
     };
@@ -143,6 +144,7 @@ export function answerPortfolioQuery(raw: string): PortfolioAIReply {
   if (/\b(email|e-mail|mail|gmail)\b/.test(q)) {
     return {
       speech: `His email address is ${PROFILE.email}.`,
+      audioUrl: '/voice/email.ogg',
       animation: 'Agree_Gesture',
       section: 'contact',
     };
@@ -151,6 +153,7 @@ export function answerPortfolioQuery(raw: string): PortfolioAIReply {
   if (/\b(github|git hub|repo|repositories)\b/.test(q)) {
     return {
       speech: 'His GitHub profile is github.com/KAPRANAV.',
+      audioUrl: '/voice/github.ogg',
       animation: 'Agree_Gesture',
       section: 'contact',
     };
@@ -159,6 +162,7 @@ export function answerPortfolioQuery(raw: string): PortfolioAIReply {
   if (/\b(linkedin|linked in)\b/.test(q)) {
     return {
       speech: 'His LinkedIn profile is linked right in the contact section.',
+      audioUrl: '/voice/linkedin.ogg',
       animation: 'Agree_Gesture',
       section: 'contact',
     };
@@ -167,6 +171,7 @@ export function answerPortfolioQuery(raw: string): PortfolioAIReply {
   if (/\b(resume|cv|download)\b/.test(q)) {
     return {
       speech: 'You can download his resume using the Download Resume button on the page.',
+      audioUrl: '/voice/resume.ogg',
       animation: 'Agree_Gesture',
     };
   }
@@ -174,6 +179,7 @@ export function answerPortfolioQuery(raw: string): PortfolioAIReply {
   if (/\b(cgpa|gpa|grade|grades|score|marks|percentage)\b/.test(q)) {
     return {
       speech: `His CGPA is ${EDUCATION.cgpa}.`,
+      audioUrl: '/voice/cgpa.ogg',
       animation: 'Agree_Gesture',
       section: 'skills',
     };
@@ -182,6 +188,7 @@ export function answerPortfolioQuery(raw: string): PortfolioAIReply {
   if (/\b(college|school|institute|polytechnic|university|campus)\b/.test(q)) {
     return {
       speech: `He studied at ${EDUCATION.school} in ${EDUCATION.location}, Kerala, India.`,
+      audioUrl: '/voice/college.ogg',
       animation: 'Agree_Gesture',
       section: 'skills',
     };
@@ -189,7 +196,8 @@ export function answerPortfolioQuery(raw: string): PortfolioAIReply {
 
   if (/\b(when.*(?:graduate|study|finish|pass|complete)|batch|graduation|years?\b.*(?:college|diploma|education)|education.*period)\b/.test(q)) {
     return {
-      speech: `He completed his Diploma in Computer Engineering from 2023 to 2025.`,
+      speech: 'He completed his Diploma in Computer Engineering from 2023 to 2025.',
+      audioUrl: '/voice/grad_year.ogg',
       animation: 'Agree_Gesture',
       section: 'skills',
     };
@@ -198,6 +206,7 @@ export function answerPortfolioQuery(raw: string): PortfolioAIReply {
   if (/\b(degree|diploma|qualification|course|major|branch)\b/.test(q)) {
     return {
       speech: `He holds a ${EDUCATION.degree}.`,
+      audioUrl: '/voice/degree.ogg',
       animation: 'Agree_Gesture',
       section: 'skills',
     };
@@ -207,6 +216,7 @@ export function answerPortfolioQuery(raw: string): PortfolioAIReply {
     return {
       speech:
         'He has two certifications: Web Development using Python Django from IPCS Global, and a Front-End Development Internship Certification from White Track Technologies.',
+      audioUrl: '/voice/certifications.ogg',
       animation: 'Agree_Gesture',
       section: 'skills',
     };
@@ -215,6 +225,7 @@ export function answerPortfolioQuery(raw: string): PortfolioAIReply {
   if (/\b(location|where.*from|where.*live|city|state|country|address|place)\b/.test(q)) {
     return {
       speech: `He is from ${PROFILE.location}, India.`,
+      audioUrl: '/voice/location.ogg',
       animation: 'Agree_Gesture',
       section: 'about',
     };
@@ -223,6 +234,7 @@ export function answerPortfolioQuery(raw: string): PortfolioAIReply {
   if (/\b(role|title|designation|profession|what does he do)\b/.test(q)) {
     return {
       speech: `He is a ${PROFILE.role}.`,
+      audioUrl: '/voice/role.ogg',
       animation: 'Agree_Gesture',
       section: 'about',
     };
@@ -232,6 +244,7 @@ export function answerPortfolioQuery(raw: string): PortfolioAIReply {
     return {
       speech:
         'At Luminar Technolab in Trivandrum, he was a MERN Stack Web Development Intern from July 2025 to February 2026.',
+      audioUrl: '/voice/luminar.ogg',
       animation: 'Agree_Gesture',
       section: 'experience',
     };
@@ -241,6 +254,7 @@ export function answerPortfolioQuery(raw: string): PortfolioAIReply {
     return {
       speech:
         'At White Track Technologies, he was a Frontend Development Intern in November 2024, focusing on HTML5, CSS3, and Bootstrap.',
+      audioUrl: '/voice/whitetrack.ogg',
       animation: 'Agree_Gesture',
       section: 'experience',
     };
@@ -249,6 +263,7 @@ export function answerPortfolioQuery(raw: string): PortfolioAIReply {
   if (/\b(database|databases|mongo|mongodb)\b/.test(q)) {
     return {
       speech: 'He uses MongoDB for application databases, and ChromaDB for vector storage.',
+      audioUrl: '/voice/database.ogg',
       animation: 'Agree_Gesture',
       section: 'skills',
     };
@@ -257,6 +272,7 @@ export function answerPortfolioQuery(raw: string): PortfolioAIReply {
   if (/\b(backend|back-end|server)\b/.test(q)) {
     return {
       speech: 'His backend skills are Node.js and Express.js.',
+      audioUrl: '/voice/backend.ogg',
       animation: 'Agree_Gesture',
       section: 'skills',
     };
@@ -265,6 +281,7 @@ export function answerPortfolioQuery(raw: string): PortfolioAIReply {
   if (/\b(frontend|front-end|ui)\b/.test(q)) {
     return {
       speech: 'His frontend skills include React.js, Tailwind CSS, HTML5, CSS3, Bootstrap, and Three.js.',
+      audioUrl: '/voice/frontend.ogg',
       animation: 'Agree_Gesture',
       section: 'skills',
     };
@@ -273,6 +290,7 @@ export function answerPortfolioQuery(raw: string): PortfolioAIReply {
   if (/\b(tools?|platforms?|editor|vs\s*code|figma|claude|antigravity)\b/.test(q)) {
     return {
       speech: 'His tools and platforms are Git, GitHub, VS Code, Figma, Claude, and Google Antigravity.',
+      audioUrl: '/voice/tools.ogg',
       animation: 'Agree_Gesture',
       section: 'skills',
     };
@@ -281,6 +299,7 @@ export function answerPortfolioQuery(raw: string): PortfolioAIReply {
   if (/\b(programming language|programming languages|coding language|languages)\b/.test(q)) {
     return {
       speech: 'His resume lists JavaScript, and his portfolio also includes TypeScript and Python.',
+      audioUrl: '/voice/languages.ogg',
       animation: 'Agree_Gesture',
       section: 'skills',
     };
@@ -289,6 +308,7 @@ export function answerPortfolioQuery(raw: string): PortfolioAIReply {
   if (/\b(summary|objective|profile summary)\b/.test(q)) {
     return {
       speech: PROFILE.summary,
+      audioUrl: '/voice/summary.ogg',
       animation: 'Agree_Gesture',
       section: 'about',
     };
