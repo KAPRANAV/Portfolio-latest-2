@@ -1,9 +1,9 @@
 import os
 
 # Keep CPU threads balanced to avoid ONNX Runtime thread thrashing on multi-core CPUs.
-os.environ.setdefault("OMP_NUM_THREADS", "4")
-os.environ.setdefault("OPENBLAS_NUM_THREADS", "4")
-os.environ.setdefault("MKL_NUM_THREADS", "4")
+os.environ.setdefault("OMP_NUM_THREADS", "3")
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "3")
+os.environ.setdefault("MKL_NUM_THREADS", "3")
 
 import base64
 import io
@@ -102,7 +102,7 @@ def synth_ogg_bytes(kokoro: Kokoro, voice_blend: np.ndarray, text: str) -> tuple
         .replace("—", ", ")
         .strip()
     )
-    samples, sr = kokoro.create(clean, voice=voice_blend, speed=1.02, lang="en-us")
+    samples, sr = kokoro.create(clean, voice=voice_blend, speed=1.06, lang="en-us")
     mastered = master_audio(samples, sr)
     buf = io.BytesIO()
     sf.write(buf, mastered, sr, format="OGG", subtype="VORBIS")

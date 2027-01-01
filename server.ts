@@ -36,7 +36,7 @@ const SYSTEM_PROMPT = [
   "You are Jiya, K A Pranav's friendly, sharp, natural-sounding AI assistant on his developer portfolio.",
   'You can answer ANY question — both about Pranav/his resume/portfolio and general questions outside the portfolio.',
   'STRICT RULE FOR RESUME QUESTIONS: When the user asks about one particular detail from the resume (for example CGPA, phone number, email, location, college, degree, graduation year, certifications, a specific internship, dates, a specific skill category, GitHub, LinkedIn, or a single project), answer ONLY that exact requested detail in one crisp sentence. Do not add unrelated resume sections.',
-  'Reply in 1 to 2 short, clear, conversational English sentences (under 190 characters when possible) suitable for speech synthesis.',
+  'Reply in 1 crisp, natural conversational English sentence (ideally under 15 words / 110 characters) suitable for instant speech synthesis.',
   'Do not use markdown, bullet lists, code blocks, URLs, or emojis.',
   'Never tell the user to click or tap you to dance or strike cute poses.',
   '',
@@ -62,6 +62,7 @@ const SYSTEM_PROMPT = [
 
 const TTS_PREFIX = '__TTS_JSON__:';
 const MAX_TTS_CACHE = 40;
+let orpheusRetryAt = 0;
 
 type PendingTts = {
   resolve: (buf: Buffer) => void;
@@ -103,9 +104,9 @@ function ensureTtsWorker(): Promise<void> {
       windowsHide: true,
       env: {
         ...process.env,
-        OMP_NUM_THREADS: '4',
-        OPENBLAS_NUM_THREADS: '4',
-        MKL_NUM_THREADS: '4',
+        OMP_NUM_THREADS: '3',
+        OPENBLAS_NUM_THREADS: '3',
+        MKL_NUM_THREADS: '3',
       },
     });
     ttsWorker = child;
@@ -264,7 +265,8 @@ async function startServer() {
         },
         body: JSON.stringify({
           model,
-          temperature: 0.5,
+          ...(useGroq && model.includes('gpt-oss') ? { reasoning_effort: 'low' } : {}),
+          temperature: 0.45,
           max_tokens: 180,
           messages: [
             { role: 'system', content: SYSTEM_PROMPT },
@@ -373,43 +375,43 @@ async function startServer() {
       return;
     }
 
+    // 1. Fast cloud neural TTS via Groq Orpheus (~450ms) when key & model terms are enabled.
+    const groqKey = process.env.GROQ_API_KEY?.trim() || process.env.XAI_API_KEY?.trim();
+    if (groqKey && groqKey.startsWith('gsk_') && Date.now() >= orpheusRetryAt) {
+      try {
+        const upstream = await fetch(GROQ_TTS_URL, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${groqKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            model: GROQ_TTS_MODEL,
+            voice: GROQ_TTS_VOICE,
+            input: trimForOrpheus(text),
+            response_format: 'wav',
+          }),
+          signal: AbortSignal.timeout(8000),
+        });
+        if (upstream.ok) {
+          const wav = Buffer.from(await upstream.arrayBuffer());
+          res.status(200).type('audio/wav').send(wav);
+          return;
+        }
+        const err = await upstream.text();
+        if (err.includes('model_terms_required') || upstream.status === 403 || upstream.status === 404) {
+          orpheusRetryAt = Date.now() + 5 * 60 * 1000;
+        }
+        console.error(`[tts] Groq Orpheus HTTP ${upstream.status}: ${err.slice(0, 200)}`);
+      } catch {
+        // Fall through to local Kokoro worker.
+      }
+    }
+
+    // 2. Fallback to local Kokoro-82M worker.
     try {
       const audio = await synthesizeDynamicSpeech(text);
       res.status(200).type('audio/ogg').send(audio);
-      return;
-    } catch {
-      // Fall through to Groq Orpheus cloud neural TTS when local Kokoro isn't available.
-    }
-
-    const groqKey = process.env.GROQ_API_KEY?.trim() || process.env.XAI_API_KEY?.trim();
-    if (!groqKey || !groqKey.startsWith('gsk_')) {
-      res.status(503).json({ error: 'Neural TTS unavailable' });
-      return;
-    }
-
-    try {
-      const upstream = await fetch(GROQ_TTS_URL, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${groqKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          model: GROQ_TTS_MODEL,
-          voice: GROQ_TTS_VOICE,
-          input: trimForOrpheus(text),
-          response_format: 'wav',
-        }),
-        signal: AbortSignal.timeout(15000),
-      });
-      if (!upstream.ok) {
-        const err = await upstream.text();
-        console.error(`[tts] Groq Orpheus HTTP ${upstream.status}: ${err.slice(0, 200)}`);
-        res.status(upstream.status).json({ error: 'Cloud TTS unavailable' });
-        return;
-      }
-      const wav = Buffer.from(await upstream.arrayBuffer());
-      res.status(200).type('audio/wav').send(wav);
     } catch {
       res.status(503).json({ error: 'Neural TTS unavailable' });
     }
@@ -436,9 +438,10 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  // Bind dual-stack (omit '0.0.0.0') so Windows `localhost` resolves immediately without a 2s IPv6 timeout.
+  app.listen(PORT, () => {
     console.log(`Server listening on http://localhost:${PORT}`);
-    // Non-blocking background warm-up so dynamic Kokoro replies start in ~1s instead of cold-loading.
+    // Non-blocking background warm-up so dynamic Kokoro fallback starts warm.
     void ensureTtsWorker().catch(() => {});
   });
 }

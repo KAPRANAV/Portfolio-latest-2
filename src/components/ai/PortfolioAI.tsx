@@ -502,7 +502,8 @@ export function PortfolioAI({ onNavigate }: PortfolioAIProps) {
       if (disposed || isExiting || !activeRef.current) return;
 
       cancelActiveTurn();
-      setHeardText('');
+      // Keep the user's exact spoken transcript visible in the bubble until Jiya starts speaking!
+      setHeardText(transcript);
       isThinking = true;
       setThinkingUI(true);
 
@@ -570,6 +571,7 @@ export function PortfolioAI({ onNavigate }: PortfolioAIProps) {
             if (disposed || isExiting) return;
             isThinking = false;
             setThinkingUI(false);
+            setHeardText('');
             isSpeaking = true;
             setSpeakingUI(true);
             showCaption(speechText);
@@ -601,7 +603,7 @@ export function PortfolioAI({ onNavigate }: PortfolioAIProps) {
       if (!isSpeaking && !isThinking) playAnim('Custom_Listen', 0.3);
       voice.startListening({
         onTranscript: (transcript) => {
-          setHeardText('');
+          setHeardText(transcript);
           void respondToTranscript(transcript);
         },
         onListeningState: (listening) => {
@@ -852,11 +854,21 @@ export function PortfolioAI({ onNavigate }: PortfolioAIProps) {
               aria-live="polite"
             >
               {thinkingUI ? (
-                <p className="relative z-[1] flex items-center justify-center gap-1 py-0.5" aria-label="Thinking">
-                  <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#141416] [animation-delay:-0.2s]" />
-                  <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#141416] [animation-delay:-0.1s]" />
-                  <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#141416]" />
-                </p>
+                heardText ? (
+                  <p className="relative z-[1] flex items-center justify-center gap-1 font-mono text-[9.5px] font-semibold text-[#141416]">
+                    <span
+                      aria-hidden="true"
+                      className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[#0284c7]"
+                    />
+                    <span className="max-w-[98px] truncate">{heardText}</span>
+                  </p>
+                ) : (
+                  <p className="relative z-[1] flex items-center justify-center gap-1 py-0.5" aria-label="Thinking">
+                    <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#141416] [animation-delay:-0.2s]" />
+                    <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#141416] [animation-delay:-0.1s]" />
+                    <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#141416]" />
+                  </p>
+                )
               ) : speakingUI || (captionText && !heardText) ? (
                 <p className="relative z-[1] font-sans tracking-[-0.01em]">{captionText}</p>
               ) : (

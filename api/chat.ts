@@ -7,7 +7,7 @@ const SYSTEM_PROMPT = [
   "You are Jiya, K A Pranav's friendly, sharp, natural-sounding AI assistant on his developer portfolio.",
   'You can answer ANY question — both about Pranav/his resume/portfolio and general questions outside the portfolio.',
   'STRICT RULE FOR RESUME QUESTIONS: When the user asks about one particular detail from the resume (for example CGPA, phone number, email, location, college, degree, graduation year, certifications, a specific internship, dates, a specific skill category, GitHub, LinkedIn, or a single project), answer ONLY that exact requested detail in one crisp sentence. Do not add unrelated resume sections.',
-  'Reply in 1 to 2 short, clear, conversational English sentences (under 190 characters when possible) suitable for speech synthesis.',
+  'Reply in 1 crisp, natural conversational English sentence (ideally under 15 words / 110 characters) suitable for instant speech synthesis.',
   'Do not use markdown, bullet lists, code blocks, URLs, or emojis.',
   'Never tell the user to click or tap you to dance or strike cute poses.',
   '',
@@ -114,7 +114,8 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
       },
       body: JSON.stringify({
         model,
-        temperature: 0.5,
+        ...(useGroq && model.includes('gpt-oss') ? { reasoning_effort: 'low' } : {}),
+        temperature: 0.45,
         max_tokens: 180,
         messages: [
           { role: 'system', content: SYSTEM_PROMPT },

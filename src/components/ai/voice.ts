@@ -629,6 +629,56 @@ export function createAIVoice() {
         let transcribing = false;
         let chunks: Blob[] = [];
 
+        // Lightweight live-caption preview (runs alongside accurate Whisper recording).
+        let previewRec: SpeechRecInstance | null = null;
+        const stopPreview = () => {
+          if (previewRec) {
+            const pr = previewRec;
+            previewRec = null;
+            pr.onresult = null;
+            pr.onend = null;
+            pr.onerror = null;
+            try {
+              pr.abort();
+            } catch {
+              // ignore
+            }
+          }
+        };
+        const startPreview = () => {
+          if (!RecCtor || previewRec || destroyed || !monitorActive) return;
+          try {
+            const pr = new RecCtor();
+            pr.lang = getPreferredSpeechLang();
+            pr.continuous = true;
+            pr.interimResults = true;
+            pr.maxAlternatives = 1;
+            pr.onresult = (ev) => {
+              if (!monitorActive || destroyed || !isRecording) {
+                stopPreview();
+                return;
+              }
+              let live = '';
+              for (let i = 0; i < ev.results.length; i++) {
+                const txt = ev.results[i]?.[0]?.transcript?.trim();
+                if (txt) live += `${txt} `;
+              }
+              const cleaned = normalizeTranscript(live.trim());
+              if (cleaned && isRecording) opts.onInterim?.(cleaned);
+            };
+            pr.onerror = () => {
+              stopPreview();
+            };
+            pr.onend = () => {
+              if (previewRec === pr) previewRec = null;
+            };
+            previewRec = pr;
+            pr.start();
+          } catch {
+            previewRec = null;
+          }
+        };
+
         opts.onListeningState?.(true);
 
         const beginRecording = (now: number) => {
@@ -642,13 +692,15 @@ export function createAIVoice() {
             isRecording = true;
             speechStartAt = now;
             lastVoiceAt = now;
-            opts.onInterim?.('Hearing you…');
+            opts.onInterim?.('Listening…');
+            startPreview();
 
             rec.ondataavailable = (ev) => {
               if (ev.data && ev.data.size > 0) chunks.push(ev.data);
             };
 
             rec.onstop = () => {
+              stopPreview();
               if (activeRecorder === rec) activeRecorder = null;
               isRecording = false;
               const blob = new Blob(chunks, { type: mime || 'audio/webm' });
@@ -660,7 +712,6 @@ export function createAIVoice() {
               }
 
               transcribing = true;
-              opts.onInterim?.('Understanding…');
               const ac = new AbortController();
               sttAbort = ac;
 
@@ -685,20 +736,23 @@ export function createAIVoice() {
                   if (sttAbort === ac) sttAbort = null;
                   transcribing = false;
                   if (destroyed || !monitorActive) return;
-                  opts.onInterim?.('');
                   const cleaned = normalizeTranscript(data?.text || '');
                   // Filter common Whisper silence hallucinations.
                   if (
                     cleaned.length >= 2 &&
                     !/^(thank you\.?|thanks for watching\.?|you\.?|\.+)$/i.test(cleaned)
                   ) {
+                    opts.onInterim?.(cleaned);
                     opts.onTranscript(cleaned);
+                  } else {
+                    opts.onInterim?.('');
                   }
                 });
             };
 
-            rec.start(120);
+            rec.start(80);
           } catch {
+            stopPreview();
             isRecording = false;
             whisperAvailable = false;
             stopMicMonitor();
@@ -722,19 +776,26 @@ export function createAIVoice() {
             noiseFloor = noiseFloor * 0.96 + Math.min(rms, 0.04) * 0.04;
           }
 
-          const normalThreshold = Math.max(0.028, noiseFloor * 2.6);
-          const bargeThreshold = Math.max(0.058, noiseFloor * 4.2);
+          const normalThreshold = Math.max(0.025, noiseFloor * 2.4);
+          const bargeThreshold = Math.max(0.032, noiseFloor * 2.8);
 
           if (aiBusy) {
-            // Grace window after playback starts prevents speaker onset false triggers.
-            if (now - lastSpeakStartedAt < 320) {
+            // Short grace window prevents speaker onset pops while letting normal speech interrupt immediately.
+            if (now - lastSpeakStartedAt < 220) {
               bargeInStartAt = 0;
               return;
             }
             if (rms > bargeThreshold) {
               if (!bargeInStartAt) bargeInStartAt = now;
-              if (now - bargeInStartAt >= 180) {
+              if (now - bargeInStartAt >= 115) {
                 bargeInStartAt = 0;
+                if (sttAbort) {
+                  sttAbort.abort();
+                  sttAbort = null;
+                }
+                stopPreview();
+                transcribing = false;
+                stopSpeaking();
                 opts.onBargeIn?.();
                 beginRecording(now);
               }
@@ -750,12 +811,12 @@ export function createAIVoice() {
               beginRecording(now);
             }
           } else {
-            if (rms > normalThreshold * 0.85) {
+            if (rms > normalThreshold * 0.8) {
               lastVoiceAt = now;
             }
             const elapsed = now - speechStartAt;
             const silence = now - lastVoiceAt;
-            if ((elapsed > 450 && silence > 580) || elapsed > 9000) {
+            if ((elapsed > 340 && silence > 340) || elapsed > 8000) {
               try {
                 if (activeRecorder && activeRecorder.state !== 'inactive') {
                   activeRecorder.stop();

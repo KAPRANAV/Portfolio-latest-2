@@ -8,8 +8,8 @@ interface LoadingScreenProps {
   onComplete: () => void;
 }
 
-const HOLD_AT_100_MS = 220;
-const STALLED_RESOURCE_TIMEOUT_MS = 30000;
+const HOLD_AT_100_MS = 120;
+const STALLED_RESOURCE_TIMEOUT_MS = 8000;
 
 function waitForImage(src: string): Promise<void> {
   return new Promise((resolve) => {
@@ -65,9 +65,9 @@ function waitForFonts(): Promise<void> {
 }
 
 /**
- * Minimal editorial preloader that stays visible until every critical resource
- * (window load, web fonts, decoded images, lazy AI chunk, and /character.glb)
- * has actually finished loading.
+ * Minimal editorial preloader that reveals the portfolio as soon as critical
+ * hero assets (window load, web fonts, decoded images) are ready. The 3D AI
+ * chunk and /character.glb warm silently in the background without blocking load.
  */
 export function LoadingScreen({ onComplete }: LoadingScreenProps) {
   const shouldReduce = useReducedMotion();
@@ -80,19 +80,15 @@ export function LoadingScreen({ onComplete }: LoadingScreenProps) {
     let finishTimer = 0;
 
     const weights = {
-      windowLoad: 0.2,
-      fonts: 0.12,
-      images: 0.15,
-      aiChunk: 0.1,
-      model: 0.43,
+      windowLoad: 0.4,
+      fonts: 0.25,
+      images: 0.35,
     };
 
     const status = {
       windowLoad: 0,
       fonts: 0,
       images: 0,
-      aiChunk: 0,
-      model: 0,
     };
 
     let allSettled = false;
@@ -101,10 +97,12 @@ export function LoadingScreen({ onComplete }: LoadingScreenProps) {
     const computeTarget = () =>
       (status.windowLoad * weights.windowLoad +
         status.fonts * weights.fonts +
-        status.images * weights.images +
-        status.aiChunk * weights.aiChunk +
-        status.model * weights.model) *
+        status.images * weights.images) *
       100;
+
+    // Warm the lazy 3D AI bundle & model silently in the background (non-blocking).
+    void import('./ai/PortfolioAI').catch(() => {});
+    void preloadCharacterModel().catch(() => {});
 
     const tasks: Promise<void>[] = [
       waitForWindowLoad().then(() => {
@@ -116,34 +114,6 @@ export function LoadingScreen({ onComplete }: LoadingScreenProps) {
       waitForDocumentImages().then(() => {
         status.images = 1;
       }),
-      import('./ai/PortfolioAI').then(
-        () => {
-          status.aiChunk = 1;
-        },
-        () => {
-          status.aiChunk = 1;
-        },
-      ),
-      new Promise<void>((resolve) => {
-        const timer = window.setTimeout(() => {
-          status.model = 1;
-          resolve();
-        }, STALLED_RESOURCE_TIMEOUT_MS);
-        preloadCharacterModel((ratio) => {
-          status.model = Math.max(status.model, ratio);
-        }).then(
-          () => {
-            window.clearTimeout(timer);
-            status.model = 1;
-            resolve();
-          },
-          () => {
-            window.clearTimeout(timer);
-            status.model = 1;
-            resolve();
-          },
-        );
-      }),
     ];
 
     void Promise.all(tasks).then(() => {
@@ -153,7 +123,7 @@ export function LoadingScreen({ onComplete }: LoadingScreenProps) {
     const tick = () => {
       if (cancelled) return;
       const target = allSettled ? 100 : Math.min(99, computeTarget());
-      displayed += (target - displayed) * (shouldReduce ? 1 : 0.16);
+      displayed += (target - displayed) * (shouldReduce ? 1 : 0.24);
       if (Math.abs(target - displayed) < 0.35) displayed = target;
 
       const rounded = Math.round(displayed);

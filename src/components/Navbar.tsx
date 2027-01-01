@@ -95,16 +95,56 @@ function SharedMossFilters() {
           </filter>
         ))}
 
-        {/* Realistic gooey metaball filter for the Venom-like liquid pullback hover */}
-        <filter id="venom-liquid-goo" x="-22%" y="-45%" width="144%" height="190%" colorInterpolationFilters="sRGB">
-          <feGaussianBlur in="SourceGraphic" stdDeviation="6.2" result="blur" />
+        {/* Thin crystal-clear liquid-glass metaball filter:
+            anisotropic blur fuses tendrils strictly horizontally from the left/right sides
+            while keeping the top & bottom edges razor-slim and flat. */}
+        <filter id="venom-liquid-goo" x="-26%" y="-28%" width="152%" height="156%" colorInterpolationFilters="sRGB">
+          <feGaussianBlur in="SourceGraphic" stdDeviation="6.8 2.1" result="blur" />
           <feColorMatrix
             in="blur"
             mode="matrix"
-            values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 24 -10"
+            values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 28 -12"
             result="goo"
           />
-          <feComposite in="SourceGraphic" in2="goo" operator="atop" />
+          {/* Dual opposing optical specular glints for realistic crystal-liquid refraction */}
+          <feGaussianBlur in="goo" stdDeviation="2.0" result="heightMap" />
+          <feSpecularLighting
+            in="heightMap"
+            surfaceScale="3.4"
+            specularConstant="1.35"
+            specularExponent="30"
+            lightingColor="#ffffff"
+            result="specTopRaw"
+          >
+            <feDistantLight azimuth="232" elevation="52" />
+          </feSpecularLighting>
+          <feSpecularLighting
+            in="heightMap"
+            surfaceScale="3.0"
+            specularConstant="0.9"
+            specularExponent="22"
+            lightingColor="#a8f0ff"
+            result="specBotRaw"
+          >
+            <feDistantLight azimuth="54" elevation="38" />
+          </feSpecularLighting>
+          {/* Crystal-clear hollow glass interior (zero inner fill — see sharply straight through) */}
+          <feMorphology in="goo" operator="erode" radius="1.05" result="innerMask" />
+          <feComposite in="goo" in2="innerMask" operator="out" result="rimMask" />
+          <feComponentTransfer in="rimMask" result="rim">
+            <feFuncA type="linear" slope="0.72" />
+          </feComponentTransfer>
+          {/* Clip both liquid specular glints strictly onto the curved glass rim & side tendrils */}
+          <feComposite in="specTopRaw" in2="rimMask" operator="in" result="specTop" />
+          <feComposite in="specBotRaw" in2="rimMask" operator="in" result="specBot" />
+          {/* Tiny soft outer diamond-halo strictly along the rim */}
+          <feGaussianBlur in="rim" stdDeviation="0.55" result="rimGlow" />
+          <feMerge>
+            <feMergeNode in="rimGlow" />
+            <feMergeNode in="rim" />
+            <feMergeNode in="specBot" />
+            <feMergeNode in="specTop" />
+          </feMerge>
         </filter>
       </defs>
     </svg>
@@ -112,12 +152,12 @@ function SharedMossFilters() {
 }
 
 const BLOB_SPECS = [
-  { k: 340, d: 24, wScale: 1.0, hScale: 1.0, opacity: 0.96 },
-  { k: 205, d: 18, wScale: 0.84, hScale: 0.86, opacity: 0.9 },
-  { k: 132, d: 14, wScale: 0.68, hScale: 0.72, opacity: 0.85 },
-  { k: 84, d: 11.2, wScale: 0.52, hScale: 0.58, opacity: 0.8 },
-  { k: 54, d: 9.2, wScale: 0.38, hScale: 0.44, opacity: 0.76 },
-  { k: 38, d: 7.8, wScale: 0.28, hScale: 0.34, opacity: 0.7 },
+  { k: 330, d: 21.5, wScale: 1.0, hScale: 1.0 },
+  { k: 195, d: 16.0, wScale: 0.85, hScale: 0.86 },
+  { k: 122, d: 12.2, wScale: 0.68, hScale: 0.72 },
+  { k: 76, d: 9.8, wScale: 0.52, hScale: 0.58 },
+  { k: 48, d: 8.2, wScale: 0.36, hScale: 0.44 },
+  { k: 34, d: 7.0, wScale: 0.26, hScale: 0.32 },
 ] as const;
 
 interface LiquidNode {
@@ -213,7 +253,6 @@ export function Navbar({ onNavigate }: NavbarProps) {
   const navRef = useRef<HTMLElement>(null);
   const waterRef = useRef<LiquidWaterHandle>(null);
   const blobRefs = useRef<Array<HTMLSpanElement | null>>([]);
-  const sheenRef = useRef<HTMLSpanElement | null>(null);
   const liquidLayerRef = useRef<HTMLDivElement | null>(null);
   const lastLinkPointerRef = useRef<{ x: number; t: number } | null>(null);
   const lastHoveredIdxRef = useRef<number | null>(null);
@@ -226,6 +265,7 @@ export function Navbar({ onNavigate }: NavbarProps) {
     BLOB_SPECS.map(() => ({ x: 0, v: 0, w: 76, wv: 0 })),
   );
   const liquidAlphaRef = useRef(0);
+  const liquidImpactRef = useRef<{ time: number; amp: number }>({ time: -10, amp: 0 });
   const liquidRafRef = useRef(0);
   const liquidLastTimeRef = useRef(0);
   const shouldReduce = useReducedMotion();
@@ -241,8 +281,8 @@ export function Navbar({ onNavigate }: NavbarProps) {
       const target = liquidTargetRef.current;
       const nodes = liquidNodesRef.current;
 
-      // Smooth fade in/out of the entire liquid cluster.
-      const wantAlpha = target.active ? 1 : 0;
+      // Hollow crystal rim opacity (interior is 100% transparent).
+      const wantAlpha = target.active ? 0.78 : 0;
       const alphaRate = target.active ? 14 : 9.5;
       liquidAlphaRef.current += (wantAlpha - liquidAlphaRef.current) * Math.min(1, dt * alphaRate);
       if (liquidLayerRef.current) {
@@ -251,6 +291,12 @@ export function Navbar({ onNavigate }: NavbarProps) {
 
       let maxMotion = Math.abs(wantAlpha - liquidAlphaRef.current);
       const head = nodes[0];
+      const nowSec = now * 0.001;
+      const impactAge = Math.max(0, nowSec - liquidImpactRef.current.time);
+      const wobble =
+        impactAge < 1.1
+          ? Math.sin(impactAge * 26) * Math.exp(-impactAge * 5.2) * liquidImpactRef.current.amp
+          : 0;
 
       for (let i = 0; i < BLOB_SPECS.length; i++) {
         const spec = BLOB_SPECS[i];
@@ -258,48 +304,47 @@ export function Navbar({ onNavigate }: NavbarProps) {
         // Head tracks target link; trailing nodes follow the leader like sticky water/Venom.
         const goalX = i === 0 ? target.x : nodes[i - 1].x;
         const goalW = target.w * spec.wScale;
+        const gap = Math.abs(goalX - node.x);
 
-        const fx = (goalX - node.x) * spec.k - node.v * spec.d;
+        // Nonlinear Rayleigh-Plateau surface tension: stretched tendrils resist weakly,
+        // then snap sharply back into the head droplet as they close in.
+        const neckFactor = i > 0 ? (gap > 36 ? 0.72 : gap < 14 ? 1.28 : 1.0) : 1.0;
+        const fx = (goalX - node.x) * (spec.k * neckFactor) - node.v * spec.d;
         node.v += fx * dt;
         node.x += node.v * dt;
 
-        const fw = (goalW - node.w) * (spec.k * 0.9) - node.wv * (spec.d * 0.95);
+        const fw = (goalW - node.w) * (spec.k * 0.92) - node.wv * (spec.d * 0.9);
         node.wv += fw * dt;
-        node.w = Math.max(12, node.w + node.wv * dt);
+        node.w = Math.max(11, node.w + node.wv * dt);
 
         maxMotion = Math.max(maxMotion, Math.abs(goalX - node.x), Math.abs(node.v) * 0.05);
 
         const el = blobRefs.current[i];
         if (!el) continue;
 
-        // Volume-preserving liquid thinning: stretched tendrils narrow in the middle, then fatten on snap-back.
-        const stretch = i === 0 ? Math.min(0.45, Math.abs(head.v) * 0.00055) : Math.min(1, Math.abs(node.x - head.x) / 95);
-        const hScale =
+        // Side-only horizontal Venom stretch: top & bottom thickness stays slim & steady.
+        const speedStretch =
           i === 0
-            ? Math.max(0.76, 1 - stretch * 0.34)
-            : Math.max(0.22, spec.hScale * (1 - stretch * 0.56));
-        const wStretch = i === 0 ? node.w * (1 + stretch * 0.24) : node.w * (1 + stretch * 0.32);
+            ? Math.min(0.42, Math.abs(head.v) * 0.00058)
+            : Math.min(1.0, Math.abs(node.x - head.x) / 84);
+        const hRatio =
+          i === 0
+            ? Math.max(0.92, Math.min(1.0, 1 - speedStretch * 0.08 + wobble * 0.02))
+            : Math.max(0.18, spec.hScale * (1 / Math.sqrt(1 + speedStretch * 2.1)));
+        const wStretch =
+          i === 0
+            ? node.w * (1 + speedStretch * 0.24 - wobble * 0.04)
+            : node.w * (1 + speedStretch * 0.42);
 
         el.style.width = `${wStretch.toFixed(1)}px`;
-        el.style.transform = `translate3d(${(node.x - wStretch * 0.5).toFixed(2)}px, -50%, 0) scaleY(${hScale.toFixed(3)})`;
+        el.style.transform = `translate3d(${(node.x - wStretch * 0.5).toFixed(2)}px, -50%, 0) scaleY(${hRatio.toFixed(3)})`;
       }
 
-      // Crisp specular highlight riding strictly on the primary water head.
-      if (sheenRef.current) {
-        const speedStretch = Math.min(0.32, Math.abs(head.v) * 0.00048);
-        const sheenW = head.w * (1 + speedStretch * 0.2);
-        const sheenH = Math.max(0.8, 1 - speedStretch * 0.26);
-        sheenRef.current.style.width = `${sheenW.toFixed(1)}px`;
-        sheenRef.current.style.transform = `translate3d(${(head.x - sheenW * 0.5).toFixed(2)}px, -50%, 0) scaleY(${sheenH.toFixed(3)})`;
-        sheenRef.current.style.opacity = String(liquidAlphaRef.current);
-      }
-
-      if (maxMotion > 0.08 || target.active) {
+      if (maxMotion > 0.08 || target.active || impactAge < 0.75) {
         liquidRafRef.current = window.requestAnimationFrame(step);
       } else {
         liquidRafRef.current = 0;
         if (liquidLayerRef.current) liquidLayerRef.current.style.opacity = '0';
-        if (sheenRef.current) sheenRef.current.style.opacity = '0';
       }
     };
 
@@ -335,6 +380,18 @@ export function Navbar({ onNavigate }: NavbarProps) {
     if (snapIfHidden && wasHidden) {
       for (let i = 0; i < BLOB_SPECS.length; i++) {
         liquidNodesRef.current[i] = { x: cx, v: 0, w: w * BLOB_SPECS[i].wScale, wv: 0 };
+      }
+      liquidImpactRef.current = { time: performance.now() * 0.001, amp: 0.75 };
+    } else if (!wasHidden) {
+      // Trigger a subtle capillary wobble & momentum impulse as the liquid leaps to the new option.
+      const prevHead = liquidNodesRef.current[0];
+      const deltaX = cx - prevHead.x;
+      if (Math.abs(deltaX) > 12) {
+        prevHead.v += Math.sign(deltaX) * Math.min(260, Math.abs(deltaX) * 2.4);
+        // Subtle opposite pullback kick on the rear beads so the tail visibly clings behind.
+        liquidNodesRef.current[3].v -= Math.sign(deltaX) * 85;
+        liquidNodesRef.current[4].v -= Math.sign(deltaX) * 115;
+        liquidImpactRef.current = { time: performance.now() * 0.001, amp: 1.0 };
       }
     }
     startLiquidLoop();
@@ -446,45 +503,27 @@ export function Navbar({ onNavigate }: NavbarProps) {
           </a>
 
           <nav ref={navRef} aria-label="Primary" className="relative z-10 hidden md:flex items-center gap-1.5">
-            {/* Gooey Venom-like liquid metaball pullback layer (strictly behind crisp text) */}
+            {/* Single clear-glass Venom metaball pullback pill (no second stacked box or blue water overlay) */}
             {!shouldReduce && (
-              <>
-                <div
-                  ref={liquidLayerRef}
-                  aria-hidden="true"
-                  style={{ filter: 'url(#venom-liquid-goo)', opacity: 0 }}
-                  className="pointer-events-none absolute inset-0 z-0 transition-opacity duration-75"
-                >
-                  {BLOB_SPECS.map((spec, i) => (
-                    <span
-                      key={i}
-                      ref={(el) => {
-                        blobRefs.current[i] = el;
-                      }}
-                      style={{
-                        opacity: spec.opacity,
-                        background:
-                          'radial-gradient(120% 110% at 50% 24%, rgba(120, 224, 255, 0.32) 0%, rgba(28, 146, 198, 0.38) 52%, rgba(8, 62, 98, 0.48) 100%)',
-                      }}
-                      className="absolute left-0 top-1/2 h-[38px] rounded-full will-change-transform"
-                    />
-                  ))}
-                </div>
-
-                {/* Un-blurred wet glass specular highlight tracking the leading droplet */}
-                <span
-                  ref={sheenRef}
-                  aria-hidden="true"
-                  style={{
-                    opacity: 0,
-                    background:
-                      'linear-gradient(180deg, rgba(255,255,255,0.24) 0%, rgba(180,238,255,0.04) 44%, rgba(40,185,235,0.14) 100%)',
-                    boxShadow:
-                      'inset 0 1px 0 rgba(255,255,255,0.44), inset 0 -1px 2px rgba(72,210,255,0.34), 0 4px 16px rgba(6,34,56,0.34)',
-                  }}
-                  className="pointer-events-none absolute left-0 top-1/2 z-[1] h-[38px] rounded-full border border-white/25 will-change-transform"
-                />
-              </>
+              <div
+                ref={liquidLayerRef}
+                aria-hidden="true"
+                style={{ filter: 'url(#venom-liquid-goo)', opacity: 0 }}
+                className="pointer-events-none absolute inset-0 z-0 transition-opacity duration-75"
+              >
+                {BLOB_SPECS.map((_spec, i) => (
+                  <span
+                    key={i}
+                    ref={(el) => {
+                      blobRefs.current[i] = el;
+                    }}
+                    style={{
+                      background: '#ffffff',
+                    }}
+                    className="absolute left-0 top-1/2 h-[30px] rounded-full will-change-transform"
+                  />
+                ))}
+              </div>
             )}
 
             {NAV_LINKS.map((link, idx) => (
