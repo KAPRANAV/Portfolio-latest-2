@@ -705,8 +705,6 @@ export function PortfolioAI({ onNavigate }: PortfolioAIProps) {
       discProgress = 0;
       holoProgress = 0;
       startLoop();
-      // Pre-warm the local Kokoro worker in the background so dynamic answers start fast.
-      void fetch('/api/tts/warm', { method: 'POST' }).catch(() => {});
     };
 
     openFnRef.current = () => {
