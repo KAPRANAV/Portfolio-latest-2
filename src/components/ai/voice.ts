@@ -1,3 +1,5 @@
+import { preloadKokoro, synthesizeKokoro } from './kokoroClient';
+
 interface SpeechRecAlternative {
   transcript: string;
   confidence?: number;
@@ -342,7 +344,7 @@ export function createAIVoice() {
       return;
     }
 
-    // 2. Dynamic neural anime-girl TTS via /api/tts (never system voice).
+    // 2. Dynamic outside-portfolio replies synthesized in-browser with the EXACT same Kokoro af_heart voice.
     const key = `tts:${payload.en}`;
     const cached = audioCache.get(key);
     if (cached) {
@@ -351,24 +353,16 @@ export function createAIVoice() {
       return;
     }
 
-    void fetch('/api/tts', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: payload.en }),
-      signal: ac.signal,
-    })
-      .then((res) => (res.ok ? res.blob() : null))
-      .catch(() => null)
-      .then((blob) => {
-        if (destroyed || synthAbort !== ac) return;
-        synthAbort = null;
-        if (!blob) {
-          playSilentCaption(payload.en, hooks);
-          return;
-        }
-        audioCache.set(key, blob);
-        playBlob(blob, payload.en, hooks);
-      });
+    void synthesizeKokoro(payload.en).then((blob) => {
+      if (destroyed || synthAbort !== ac) return;
+      synthAbort = null;
+      if (!blob) {
+        playSilentCaption(payload.en, hooks);
+        return;
+      }
+      audioCache.set(key, blob);
+      playBlob(blob, payload.en, hooks);
+    });
   };
 
   // Fallback browser Web Speech API when Whisper /api/stt isn't available.
@@ -797,6 +791,7 @@ export function createAIVoice() {
   return {
     speak,
     preload,
+    preloadNeuralVoice: preloadKokoro,
     stopSpeaking,
     startListening,
     stopListening,

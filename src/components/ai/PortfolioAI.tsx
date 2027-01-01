@@ -705,6 +705,8 @@ export function PortfolioAI({ onNavigate }: PortfolioAIProps) {
       discProgress = 0;
       holoProgress = 0;
       startLoop();
+      // Silently cache the exact same Kokoro af_heart model in the browser for outside-portfolio answers.
+      voice.preloadNeuralVoice();
     };
 
     openFnRef.current = () => {

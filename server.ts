@@ -9,10 +9,9 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 
-// Fastest measured pipeline:
+// Fastest measured pipeline (single Kokoro af_heart voice runs in-browser + pre-rendered /voice/*.ogg):
 //   STT  -> Groq whisper-large-v3-turbo (~630ms, studio accuracy)
 //   Chat -> Groq openai/gpt-oss-20b (reasoning_effort: low, ~813ms vs Gemini ~9.7s)
-//   TTS  -> Single unified voice: Gemini gemini-2.5-flash-preview-tts (achernar, works on Vercel & local)
 const GROQ_API_URL = 'https://api.groq.com/openai/v1/chat/completions';
 const GROQ_MODEL = process.env.GROQ_MODEL || 'openai/gpt-oss-20b';
 const GROQ_STT_URL = 'https://api.groq.com/openai/v1/audio/transcriptions';
@@ -20,8 +19,6 @@ const GROQ_STT_MODEL = process.env.GROQ_STT_MODEL || 'whisper-large-v3-turbo';
 const XAI_API_URL = 'https://api.x.ai/v1/chat/completions';
 const XAI_MODEL = process.env.XAI_MODEL || 'grok-3-mini-fast';
 const GEMINI_CHAT_MODEL = process.env.GEMINI_CHAT_MODEL || 'gemini-3.6-flash';
-const GEMINI_TTS_MODEL = process.env.GEMINI_TTS_MODEL || 'gemini-2.5-flash-preview-tts';
-const GEMINI_TTS_VOICE = process.env.GEMINI_TTS_VOICE || 'achernar';
 
 const STT_DOMAIN_PROMPT =
   'K A Pranav, Jiya, StudyAI, RAG-Application, ChromaDB, Three.js, MERN, Luminar Technolab, White Track Technologies, MGM Polytechnic College, CGPA, Thiruvananthapuram, Groq LLM, Rapier3D, GitHub, LinkedIn.';
@@ -53,37 +50,6 @@ const SYSTEM_PROMPT = [
   '- Project 3 (3D Room Portfolio): First-person Three.js bedroom with Windows 95 virtual desktop, mini-games, Japanese village, and Web Audio.',
   '- Project 4 (3D World Portfolio): Open-world Three.js/Rapier3D forest valley with 4x4 off-roader, Iron Man flight mode, and dynamic weather.',
 ].join('\n');
-
-const MAX_TTS_CACHE = 40;
-const ttsCache = new Map<string, Buffer>();
-
-function trimText(text: string, maxLen = 280): string {
-  const clean = text.replace(/\s+/g, ' ').trim();
-  if (clean.length <= maxLen) return clean;
-  const cut = clean.slice(0, maxLen - 2);
-  const lastStop = Math.max(cut.lastIndexOf('.'), cut.lastIndexOf('!'), cut.lastIndexOf('?'));
-  return lastStop > 60 ? cut.slice(0, lastStop + 1) : cut;
-}
-
-function pcmToWav(pcm: Buffer, sampleRate = 24000, channels = 1, bitDepth = 16): Buffer {
-  const header = Buffer.alloc(44);
-  const byteRate = (sampleRate * channels * bitDepth) / 8;
-  const blockAlign = (channels * bitDepth) / 8;
-  header.write('RIFF', 0);
-  header.writeUInt32LE(36 + pcm.length, 4);
-  header.write('WAVE', 8);
-  header.write('fmt ', 12);
-  header.writeUInt32LE(16, 16);
-  header.writeUInt16LE(1, 20);
-  header.writeUInt16LE(channels, 22);
-  header.writeUInt32LE(sampleRate, 24);
-  header.writeUInt32LE(byteRate, 28);
-  header.writeUInt16LE(blockAlign, 32);
-  header.writeUInt16LE(bitDepth, 34);
-  header.write('data', 36);
-  header.writeUInt32LE(pcm.length, 40);
-  return Buffer.concat([header, pcm]);
-}
 
 function detectSection(query: string): string | undefined {
   const q = query.toLowerCase();
@@ -252,70 +218,6 @@ async function startServer() {
       res.status(200).json({ text: (data.text || '').trim() });
     } catch {
       res.status(502).json({ error: 'Groq Whisper request failed' });
-    }
-  });
-
-  // Single unified neural anime-girl voice (Gemini achernar) matching all pre-rendered /voice/*.ogg clips.
-  app.post('/api/tts', express.json({ limit: '16kb' }), async (req, res) => {
-    const geminiKey = process.env.GEMINI_API_KEY?.trim();
-    if (!geminiKey || geminiKey === 'MY_GEMINI_API_KEY') {
-      res.status(503).json({ error: 'GEMINI_API_KEY not configured' });
-      return;
-    }
-
-    const text = typeof req.body?.text === 'string' ? trimText(req.body.text) : '';
-    if (!text) {
-      res.status(400).json({ error: 'Invalid text' });
-      return;
-    }
-
-    const cached = ttsCache.get(text);
-    if (cached) {
-      res.status(200).type('audio/wav').send(cached);
-      return;
-    }
-
-    try {
-      const ai = new GoogleGenAI({ apiKey: geminiKey });
-      const interaction = await ai.interactions.create({
-        model: GEMINI_TTS_MODEL,
-        input: `Say in a bright, sweet, cheerful young anime-assistant girl voice: ${text}`,
-        response_modalities: ['audio'],
-        generation_config: {
-          speech_config: [{ voice: GEMINI_TTS_VOICE, language: 'en-US' }],
-        },
-      });
-
-      const steps = (interaction as unknown as {
-        steps?: Array<{
-          type?: string;
-          content?: Array<{ type?: string; data?: string; mime_type?: string }>;
-        }>;
-      }).steps;
-
-      for (const step of steps ?? []) {
-        if (step.type !== 'model_output') continue;
-        for (const part of step.content ?? []) {
-          if (part.type === 'audio' && part.data) {
-            const raw = Buffer.from(part.data, 'base64');
-            const mime = (part.mime_type || '').toLowerCase();
-            const wav = mime.includes('wav')
-              ? raw
-              : pcmToWav(raw, Number(mime.match(/rate=(\d+)/)?.[1] || 24000));
-            if (ttsCache.size >= MAX_TTS_CACHE) {
-              const firstKey = ttsCache.keys().next().value;
-              if (firstKey) ttsCache.delete(firstKey);
-            }
-            ttsCache.set(text, wav);
-            res.status(200).type('audio/wav').send(wav);
-            return;
-          }
-        }
-      }
-      res.status(502).json({ error: 'No audio returned' });
-    } catch (err) {
-      console.error('[tts] Gemini error:', err instanceof Error ? err.message : err);
-      res.status(502).json({ error: 'Gemini TTS failed' });
     }
   });
 
