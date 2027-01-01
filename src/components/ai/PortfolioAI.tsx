@@ -516,33 +516,47 @@ export function PortfolioAI({ onNavigate }: PortfolioAIProps) {
       let section: string | undefined;
       let farewell = false;
 
-      // Try server-side Groq/Grok AI first so Jiya can answer any question (including outside the portfolio).
-      try {
-        const res = await fetch('/api/chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ message: transcript, history: chatHistory.slice(-6) }),
-          signal: turnAbort.signal,
-        });
-        if (!res.ok) throw new Error('AI unavailable');
-        const data = (await res.json()) as {
-          reply?: string;
-          section?: string;
-          farewell?: boolean;
-        };
-        if (!data.reply) throw new Error('Empty reply');
-        speechText = data.reply;
-        section = data.section;
-        farewell = Boolean(data.farewell);
-        animation = farewell ? 'Custom_Wave' : 'Agree_Gesture';
-      } catch {
-        if (turnAbort.signal.aborted || activeTurnAbort !== turnAbort) return;
-        const fallback = answerPortfolioQuery(transcript);
-        speechText = fallback.speech;
-        audioUrl = fallback.audioUrl;
-        animation = fallback.animation;
-        section = fallback.section;
-        farewell = Boolean(fallback.farewell);
+      // Use instant pre-rendered Kokoro voice clips for known portfolio/greeting intents
+      // so Jiya keeps her exact original voice at 0 ms on both localhost and Vercel.
+      const localMatch = answerPortfolioQuery(transcript);
+      const isSimpleLocalIntent =
+        Boolean(localMatch.audioUrl) &&
+        localMatch.audioUrl !== '/voice/fallback.ogg' &&
+        transcript.split(/\s+/).length <= 8;
+      if (isSimpleLocalIntent) {
+        speechText = localMatch.speech;
+        audioUrl = localMatch.audioUrl;
+        animation = localMatch.animation;
+        section = localMatch.section;
+        farewell = Boolean(localMatch.farewell);
+      } else {
+        // Dynamic/outside-portfolio and single-fact resume questions use Groq/Grok AI.
+        try {
+          const res = await fetch('/api/chat', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ message: transcript, history: chatHistory.slice(-6) }),
+            signal: turnAbort.signal,
+          });
+          if (!res.ok) throw new Error('AI unavailable');
+          const data = (await res.json()) as {
+            reply?: string;
+            section?: string;
+            farewell?: boolean;
+          };
+          if (!data.reply) throw new Error('Empty reply');
+          speechText = data.reply;
+          section = data.section;
+          farewell = Boolean(data.farewell);
+          animation = farewell ? 'Custom_Wave' : 'Agree_Gesture';
+        } catch {
+          if (turnAbort.signal.aborted || activeTurnAbort !== turnAbort) return;
+          speechText = localMatch.speech;
+          audioUrl = localMatch.audioUrl;
+          animation = localMatch.animation;
+          section = localMatch.section;
+          farewell = Boolean(localMatch.farewell);
+        }
       }
 
       if (disposed || isExiting || !activeRef.current || turnAbort.signal.aborted || activeTurnAbort !== turnAbort) {
