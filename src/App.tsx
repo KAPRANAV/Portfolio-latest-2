@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, MotionConfig } from 'framer-motion';
 import Lenis from 'lenis';
 import { Toaster } from 'sonner';
@@ -11,6 +11,10 @@ import { Navbar } from './components/Navbar';
 import { Projects } from './components/Projects';
 import { SkillsEducation } from './components/SkillsEducation';
 import { ScrollProgressRail } from './components/MotionPrimitives';
+
+const PortfolioAI = lazy(() =>
+  import('./components/ai/PortfolioAI').then((mod) => ({ default: mod.PortfolioAI })),
+);
 
 export default function App() {
   const lenisRef = useRef<Lenis | null>(null);
@@ -25,8 +29,8 @@ export default function App() {
     if (prefersReduced || isCoarsePointer) return;
 
     const lenis = new Lenis({
-      lerp: 0.088,
-      wheelMultiplier: 1,
+      lerp: 0.115,
+      wheelMultiplier: 0.96,
       smoothWheel: true,
       syncTouch: false,
     });
@@ -89,6 +93,17 @@ export default function App() {
     }
   }, []);
 
+  const scrollToY = useCallback((top: number) => {
+    if (lenisRef.current) {
+      lenisRef.current.scrollTo(top, {
+        duration: 0.85,
+        easing: (t) => 1 - Math.pow(1 - t, 3.5),
+      });
+    } else {
+      window.scrollTo({ top, behavior: 'smooth' });
+    }
+  }, []);
+
   const handleBackToTop = useCallback(() => scrollToSection('top'), [scrollToSection]);
 
   return (
@@ -114,7 +129,7 @@ export default function App() {
           </div>
 
           <div id="work" className="scroll-mt-0">
-            <Projects />
+            <Projects onScrollToY={scrollToY} />
           </div>
 
           <div id="experience" className="scroll-mt-0">
@@ -142,6 +157,12 @@ export default function App() {
             },
           }}
         />
+
+        {!isLoading && (
+          <Suspense fallback={null}>
+            <PortfolioAI onNavigate={scrollToSection} />
+          </Suspense>
+        )}
       </div>
     </MotionConfig>
   );

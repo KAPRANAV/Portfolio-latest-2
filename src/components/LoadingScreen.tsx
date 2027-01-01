@@ -1,18 +1,73 @@
 import { useEffect, useState } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
+import cutoutImg from '../media/pranav-cutout.webp';
+import { preloadCharacterModel } from './ai/modelCache';
 import { EASE_CURTAIN, EASE_OUT_EXPO } from './MotionPrimitives';
 
 interface LoadingScreenProps {
   onComplete: () => void;
 }
 
-const MIN_DURATION_MS = 1050;
-const HOLD_AT_100_MS = 180;
+const HOLD_AT_100_MS = 220;
+const STALLED_RESOURCE_TIMEOUT_MS = 30000;
+
+function waitForImage(src: string): Promise<void> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    const timer = window.setTimeout(resolve, STALLED_RESOURCE_TIMEOUT_MS);
+    const done = () => {
+      window.clearTimeout(timer);
+      resolve();
+    };
+    img.onload = () => {
+      if (typeof img.decode === 'function') {
+        img.decode().then(done, done);
+      } else {
+        done();
+      }
+    };
+    img.onerror = done;
+    img.src = src;
+  });
+}
+
+function waitForDocumentImages(): Promise<void> {
+  const imgs = Array.from(document.querySelectorAll('img'));
+  const srcs = new Set<string>([cutoutImg]);
+  for (const img of imgs) {
+    if (img.currentSrc || img.src) srcs.add(img.currentSrc || img.src);
+  }
+  return Promise.all(Array.from(srcs, waitForImage)).then(() => undefined);
+}
+
+function waitForWindowLoad(): Promise<void> {
+  if (document.readyState === 'complete') return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = window.setTimeout(resolve, STALLED_RESOURCE_TIMEOUT_MS);
+    const done = () => {
+      window.clearTimeout(timer);
+      resolve();
+    };
+    window.addEventListener('load', done, { once: true });
+  });
+}
+
+function waitForFonts(): Promise<void> {
+  if (!document.fonts?.ready) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = window.setTimeout(resolve, STALLED_RESOURCE_TIMEOUT_MS);
+    const done = () => {
+      window.clearTimeout(timer);
+      resolve();
+    };
+    document.fonts.ready.then(done, done);
+  });
+}
 
 /**
- * Minimal editorial preloader: refined small LOADING wordmark with a crisp
- * left-to-right ink fill and a subtle skeleton-style glazing shimmer sweep,
- * paired with a hairline progress rule and quiet tabular counter.
+ * Minimal editorial preloader that stays visible until every critical resource
+ * (window load, web fonts, decoded images, lazy AI chunk, and /character.glb)
+ * has actually finished loading.
  */
 export function LoadingScreen({ onComplete }: LoadingScreenProps) {
   const shouldReduce = useReducedMotion();
@@ -20,57 +75,96 @@ export function LoadingScreen({ onComplete }: LoadingScreenProps) {
   const [isReady, setIsReady] = useState(false);
 
   useEffect(() => {
-    if (shouldReduce) {
-      setProgress(100);
-      setIsReady(true);
-      const id = window.setTimeout(onComplete, 120);
-      return () => window.clearTimeout(id);
-    }
-
     let cancelled = false;
     let rafId = 0;
     let finishTimer = 0;
-    let assetsLoaded = document.readyState === 'complete';
-    let fontsLoaded = false;
-    const startTime = performance.now();
 
-    const markFonts = () => {
-      fontsLoaded = true;
-    };
-    const onWindowLoad = () => {
-      assetsLoaded = true;
+    const weights = {
+      windowLoad: 0.2,
+      fonts: 0.12,
+      images: 0.15,
+      aiChunk: 0.1,
+      model: 0.43,
     };
 
-    if (document.fonts?.ready) {
-      document.fonts.ready.then(markFonts, markFonts);
-    } else {
-      fontsLoaded = true;
-    }
+    const status = {
+      windowLoad: 0,
+      fonts: 0,
+      images: 0,
+      aiChunk: 0,
+      model: 0,
+    };
 
-    if (!assetsLoaded) {
-      window.addEventListener('load', onWindowLoad, { once: true });
-    }
+    let allSettled = false;
+    let displayed = 0;
 
-    const fallbackTimer = window.setTimeout(() => {
-      assetsLoaded = true;
-      fontsLoaded = true;
-    }, 2400);
+    const computeTarget = () =>
+      (status.windowLoad * weights.windowLoad +
+        status.fonts * weights.fonts +
+        status.images * weights.images +
+        status.aiChunk * weights.aiChunk +
+        status.model * weights.model) *
+      100;
 
-    const tick = (now: number) => {
+    const tasks: Promise<void>[] = [
+      waitForWindowLoad().then(() => {
+        status.windowLoad = 1;
+      }),
+      waitForFonts().then(() => {
+        status.fonts = 1;
+      }),
+      waitForDocumentImages().then(() => {
+        status.images = 1;
+      }),
+      import('./ai/PortfolioAI').then(
+        () => {
+          status.aiChunk = 1;
+        },
+        () => {
+          status.aiChunk = 1;
+        },
+      ),
+      new Promise<void>((resolve) => {
+        const timer = window.setTimeout(() => {
+          status.model = 1;
+          resolve();
+        }, STALLED_RESOURCE_TIMEOUT_MS);
+        preloadCharacterModel((ratio) => {
+          status.model = Math.max(status.model, ratio);
+        }).then(
+          () => {
+            window.clearTimeout(timer);
+            status.model = 1;
+            resolve();
+          },
+          () => {
+            window.clearTimeout(timer);
+            status.model = 1;
+            resolve();
+          },
+        );
+      }),
+    ];
+
+    void Promise.all(tasks).then(() => {
+      allSettled = true;
+    });
+
+    const tick = () => {
       if (cancelled) return;
-      const timeRatio = Math.min(1, (now - startTime) / MIN_DURATION_MS);
-      const eased = 1 - Math.pow(1 - timeRatio, 2.3);
-      const ready = assetsLoaded && fontsLoaded;
-      const next = Math.round(ready ? eased * 100 : Math.min(92, eased * 92));
+      const target = allSettled ? 100 : Math.min(99, computeTarget());
+      displayed += (target - displayed) * (shouldReduce ? 1 : 0.16);
+      if (Math.abs(target - displayed) < 0.35) displayed = target;
 
-      setProgress((prev) => (next > prev ? next : prev));
+      const rounded = Math.round(displayed);
+      setProgress((prev) => (rounded > prev ? rounded : prev));
 
-      if (ready && timeRatio >= 1) {
+      if (allSettled && rounded >= 100) {
         setProgress(100);
         setIsReady(true);
         finishTimer = window.setTimeout(() => {
           if (!cancelled) onComplete();
-        }, HOLD_AT_100_MS);
+        }, shouldReduce ? 80 : HOLD_AT_100_MS);
         return;
       }
 
@@ -82,9 +176,7 @@ export function LoadingScreen({ onComplete }: LoadingScreenProps) {
     return () => {
       cancelled = true;
       cancelAnimationFrame(rafId);
-      window.clearTimeout(fallbackTimer);
       window.clearTimeout(finishTimer);
-      window.removeEventListener('load', onWindowLoad);
     };
   }, [onComplete, shouldReduce]);
 
@@ -105,7 +197,6 @@ export function LoadingScreen({ onComplete }: LoadingScreenProps) {
     >
       <div aria-hidden="true" className="h-4" />
 
-      {/* Refined smaller LOADING wordmark with skeleton glazing shimmer */}
       <div className="max-w-[1280px] w-full mx-auto flex flex-col items-center">
         <motion.div
           initial={shouldReduce ? false : { opacity: 0, y: 12 }}
@@ -114,7 +205,6 @@ export function LoadingScreen({ onComplete }: LoadingScreenProps) {
           transition={{ duration: 0.52, ease: EASE_OUT_EXPO }}
           className="relative inline-block overflow-hidden"
         >
-          {/* Base muted ghost text */}
           <span
             aria-hidden="true"
             className="block font-display font-semibold uppercase text-[clamp(1.25rem,2.4vw,2.1rem)] leading-none tracking-[0.26em] pl-[0.26em] text-white/18 whitespace-nowrap"
@@ -122,27 +212,15 @@ export function LoadingScreen({ onComplete }: LoadingScreenProps) {
             Loading
           </span>
 
-          {/* Crisp ink fill sweeping smoothly left-to-right with progress */}
           <span
             style={{ clipPath: `inset(0 ${clipRight}% 0 0)` }}
-            className="block absolute inset-0 font-display font-semibold uppercase text-[clamp(1.25rem,2.4vw,2.1rem)] leading-none tracking-[0.26em] pl-[0.26em] text-white/90 whitespace-nowrap will-change-[clip-path]"
+            className="block absolute inset-0 font-display font-semibold uppercase text-[clamp(1.25rem,2.4vw,2.1rem)] leading-none tracking-[0.26em] pl-[0.26em] text-white/92 whitespace-nowrap will-change-[clip-path]"
           >
             Loading
           </span>
-
-          {/* Shiny glazing / skeleton shimmer clipped strictly to the letterforms */}
-          {!shouldReduce && (
-            <span
-              aria-hidden="true"
-              className="loader-glaze-text pointer-events-none block absolute inset-0 font-display font-semibold uppercase text-[clamp(1.25rem,2.4vw,2.1rem)] leading-none tracking-[0.26em] pl-[0.26em] whitespace-nowrap"
-            >
-              Loading
-            </span>
-          )}
         </motion.div>
       </div>
 
-      {/* Bottom hairline rule with subtle glaze glint + quiet percentage */}
       <motion.div
         exit={shouldReduce ? undefined : { opacity: 0, transition: { duration: 0.24 } }}
         className="max-w-[1280px] w-full mx-auto"
@@ -153,11 +231,8 @@ export function LoadingScreen({ onComplete }: LoadingScreenProps) {
         >
           <div
             style={{ transform: `scaleX(${progress / 100})` }}
-            className="absolute inset-0 origin-left bg-white/80 will-change-transform"
+            className="absolute inset-0 origin-left bg-white/85 will-change-transform"
           />
-          {!shouldReduce && (
-            <span className="loader-bar-glaze pointer-events-none absolute inset-y-0 left-0 w-1/3" />
-          )}
         </div>
         <div className="mt-3 flex items-center justify-end font-mono text-[0.75rem] text-[#8f8f88] tabular-nums">
           <span className={progress === 100 ? 'text-white transition-colors duration-200' : ''}>

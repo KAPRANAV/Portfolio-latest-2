@@ -13,7 +13,7 @@ import { cn } from '../lib/utils';
 export const EASE_OUT_EXPO: [number, number, number, number] = [0.22, 1, 0.36, 1];
 export const EASE_CURTAIN: [number, number, number, number] = [0.76, 0, 0.24, 1];
 
-export const VIEWPORT_ONCE = { once: true, amount: 'some' } as const;
+const VIEWPORT_ONCE = { once: true, amount: 'some' } as const;
 
 interface MaskRevealProps {
   children: ReactNode;
@@ -266,49 +266,6 @@ export function Magnetic({ children, className, strength = 0.24 }: MagneticProps
   );
 }
 
-interface ScrollMarqueeProps {
-  items: string[];
-  className?: string;
-}
-
-/**
- * Scroll-linked horizontal kinetic ticker (moves strictly with user scroll).
- */
-export function ScrollMarquee({ items, className }: ScrollMarqueeProps) {
-  const ref = useRef<HTMLDivElement>(null);
-  const shouldReduce = useReducedMotion();
-  const { scrollYProgress } = useScroll({
-    target: ref,
-    offset: ['start end', 'end start'],
-  });
-
-  const x = useTransform(scrollYProgress, [0, 1], ['0%', '-18%']);
-  const smoothX = useSpring(x, { stiffness: 120, damping: 24, mass: 0.4 });
-  const repeated = [...items, ...items, ...items];
-
-  return (
-    <div
-      ref={ref}
-      aria-hidden="true"
-      className={cn('relative w-full overflow-x-clip py-5 select-none', className)}
-    >
-      <motion.div
-        style={shouldReduce ? undefined : { x: smoothX }}
-        className="flex items-center gap-8 md:gap-12 whitespace-nowrap will-change-transform"
-      >
-        {repeated.map((item, idx) => (
-          <div key={`${item}-${idx}`} className="flex items-center gap-8 md:gap-12">
-            <span className="font-display font-bold uppercase text-[clamp(1.1rem,0.85rem+1.1vw,1.65rem)] tracking-[0.04em] text-black/22">
-              {item}
-            </span>
-            <span className="w-1.5 h-1.5 rounded-full bg-[var(--color-signal)]/75 shrink-0" />
-          </div>
-        ))}
-      </motion.div>
-    </div>
-  );
-}
-
 const RAIL_SECTIONS = [
   { id: 'top', label: '00' },
   { id: 'about', label: '01' },
@@ -461,9 +418,7 @@ export function ScrollPlane3D({
           y,
           opacity,
           transformOrigin: '50% 60%',
-          transformStyle: 'preserve-3d',
         }}
-        className="will-change-transform"
       >
         {children}
       </motion.div>

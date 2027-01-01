@@ -31,7 +31,7 @@ export function Hero({ onNavigate, ready = true }: HeroProps) {
       <motion.div
         aria-hidden="true"
         style={shouldReduce ? undefined : { opacity: beamOpacity, y: beamY }}
-        className="pointer-events-none absolute -top-20 left-1/2 -translate-x-1/2 w-[980px] h-[340px] -rotate-3 rounded-full bg-[radial-gradient(ellipse_at_center,rgba(255,255,255,0.2)_0%,rgba(255,255,255,0.06)_40%,rgba(255,255,255,0)_72%)] hero-beam will-change-transform"
+        className="pointer-events-none absolute -top-20 left-1/2 -translate-x-1/2 w-[900px] h-[300px] rounded-full bg-[radial-gradient(ellipse_at_center,rgba(255,255,255,0.12)_0%,rgba(255,255,255,0.035)_45%,rgba(255,255,255,0)_74%)] hero-beam will-change-transform"
       />
       <div
         aria-hidden="true"
@@ -44,23 +44,6 @@ export function Hero({ onNavigate, ready = true }: HeroProps) {
           Portfolio
         </motion.span>
       </div>
-
-      {/* Subtle architectural crosshair accents */}
-      {!shouldReduce && (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none hidden md:block absolute right-12 top-36 font-mono text-[0.7rem] text-white/20 select-none"
-        >
-          <motion.span
-            initial={{ opacity: 0 }}
-            animate={ready ? { opacity: 1 } : { opacity: 0 }}
-            transition={{ duration: 0.9, delay: 0.55 }}
-            className="block"
-          >
-            +
-          </motion.span>
-        </div>
-      )}
 
       <div className="relative z-10 max-w-[1280px] w-full mx-auto px-6 md:px-12 my-auto">
         <motion.div
@@ -76,7 +59,7 @@ export function Hero({ onNavigate, ready = true }: HeroProps) {
             >
               <span
                 aria-hidden="true"
-                className="w-1.5 h-1.5 rounded-full bg-[var(--color-signal)] hero-pulse-dot"
+                className="w-1.5 h-1.5 rounded-full bg-[var(--color-signal)]"
               />
               {PROFILE.role}
             </motion.span>
@@ -199,7 +182,7 @@ export function Hero({ onNavigate, ready = true }: HeroProps) {
           <button
             type="button"
             onClick={() => onNavigate('about')}
-            className="group inline-flex items-center gap-2 font-mono text-[0.8125rem] text-white hover:text-[var(--color-signal)] transition-colors cursor-pointer"
+            className="group inline-flex items-center gap-2 font-mono text-[0.8125rem] text-white hover:text-[var(--color-signal)] transition-colors cursor-pointer sm:mr-32"
           >
             <span>Scroll</span>
             <span className={!shouldReduce ? 'hero-scroll-bob inline-flex' : 'inline-flex'}>

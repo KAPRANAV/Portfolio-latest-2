@@ -523,7 +523,7 @@ export const Contact = memo(function Contact({ onBackToTop }: ContactProps) {
         <button
           type="button"
           onClick={onBackToTop}
-          className="group inline-flex items-center gap-1.5 text-[#d4d4ce] hover:text-white transition-colors cursor-pointer"
+          className="group inline-flex items-center gap-1.5 text-[#d4d4ce] hover:text-white transition-colors cursor-pointer sm:mr-32"
         >
           <ArrowUp
             size={13}

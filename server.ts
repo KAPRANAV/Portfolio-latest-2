@@ -1,12 +1,198 @@
 import 'dotenv/config';
 import express from 'express';
+import { spawn, type ChildProcessByStdio } from 'child_process';
 import fs from 'fs';
 import path from 'path';
+import readline from 'readline';
+import type { Readable, Writable } from 'stream';
 import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
+const XAI_API_URL = 'https://api.x.ai/v1/chat/completions';
+const XAI_MODEL = process.env.XAI_MODEL || 'grok-3-mini-fast';
+const GROQ_API_URL = 'https://api.groq.com/openai/v1/chat/completions';
+const GROQ_MODEL = process.env.GROQ_MODEL || 'openai/gpt-oss-20b';
+const DEFAULT_KOKORO_PYTHON =
+  'C:\\Users\\pranav\\.gemini\\antigravity\\brain\\b027ec6d-ff88-4245-be9e-396f0e67be1d\\scratch\\tts-venv\\Scripts\\python.exe';
+
+const SYSTEM_PROMPT = [
+  "You are Jiya, K A Pranav's friendly, sharp, natural-sounding AI assistant on his developer portfolio.",
+  'You can answer ANY question — both about Pranav/his resume/portfolio and general questions outside the portfolio.',
+  'STRICT RULE FOR RESUME QUESTIONS: When the user asks about one particular detail from the resume (for example CGPA, phone number, email, location, college, degree, graduation year, certifications, a specific internship, dates, a specific skill category, GitHub, LinkedIn, or a single project), answer ONLY that exact requested detail in one crisp sentence. Do not add unrelated resume sections.',
+  'Reply in 1 to 2 short, clear, conversational English sentences suitable for speech synthesis.',
+  'Do not use markdown, bullet lists, code blocks, URLs, or emojis.',
+  'Never tell the user to click or tap you to dance or strike cute poses.',
+  '',
+  'Exact resume & portfolio facts about K A Pranav:',
+  '- Name: K A Pranav.',
+  '- Role: Full Stack Developer.',
+  '- Location: Thiruvananthapuram, Kerala, India.',
+  '- Email: kapranav011@gmail.com.',
+  '- Phone: +91 7907482381.',
+  '- LinkedIn: linkedin.com/in/k-a-pranav-4613b7377.',
+  '- GitHub: github.com/KAPRANAV.',
+  '- Summary: Computer Engineering graduate with hands-on experience in full-stack development using React.js, Node.js, Express.js, and MongoDB, leveraging AI tools to build practical projects.',
+  '- Education: Diploma in Computer Engineering, 2023 to 2025, MGM Polytechnic College, Kilimanoor, Trivandrum, Kerala, India. CGPA: 7.62 / 10.',
+  '- Certifications: (1) Web Development using Python Django from IPCS Global; (2) Front-End Development Internship Certification from White Track Technologies.',
+  '- Technical Skills (resume): Programming Languages: JavaScript (also TypeScript, Python on portfolio). Frontend: React.js, Tailwind CSS (also Three.js, HTML5, CSS3, Bootstrap). Backend: Node.js, Express.js. Database: MongoDB. Tools & Platforms: Git, GitHub, VS Code, Figma, Claude, Google Antigravity. AI & Search: Groq LLM API, ChromaDB, Sentence Transformers, Streamlit.',
+  '- Experience 1: MERN Stack Web Development Intern, Luminar Technolab, Trivandrum, India, July 2025 to February 2026. Covered MongoDB, Express.js, React.js, Node.js, JavaScript, HTML, CSS, Bootstrap, and REST APIs.',
+  '- Experience 2: Frontend Development Intern, White Track Technologies, November 2024. Practical training in HTML5, CSS3, Bootstrap, and user-friendly visually structured web interfaces.',
+  '- Project 1 (StudyAI, resume): AI-Powered Study Platform using React.js, Node.js, Express.js, MongoDB, Groq LLM API (Llama 3.1 8B). Converts PDFs into smart notes, quizzes, flashcards, and summaries with JWT auth, REST APIs, prompt engineering, JSON parsing, PDF extraction, progress tracking, and a React dashboard.',
+  '- Project 2 (RAG-Application, resume): PDF Q&A system using Python, Streamlit, ChromaDB, Sentence Transformers, Groq LLM API. Implements ingestion, chunking, local embeddings, vector storage, context-grounded prompts, prompt-injection safeguards, content-hash embedding deduplication, and query-response caching.',
+  '- Project 3 (3D Room Portfolio): First-person Three.js 3D bedroom with Windows 95/98 virtual desktop, 4 mini-games, Japanese village, and procedural Web Audio.',
+  '- Project 4 (3D World Portfolio): Open-world Three.js/Rapier3D forest valley with 4x4 off-roader, Iron Man flight mode, map routing, and dynamic weather.',
+].join('\n');
+
+const TTS_PREFIX = '__TTS_JSON__:';
+const MAX_TTS_CACHE = 40;
+
+type PendingTts = {
+  resolve: (buf: Buffer) => void;
+  reject: (err: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+};
+
+let ttsWorker: ChildProcessByStdio<Writable, Readable, null> | null = null;
+let ttsReadyPromise: Promise<void> | null = null;
+let ttsSeq = 0;
+const ttsPending = new Map<number, PendingTts>();
+const ttsCache = new Map<string, Buffer>();
+
+function stopTtsWorker() {
+  if (ttsWorker) {
+    ttsWorker.kill();
+    ttsWorker = null;
+  }
+  ttsReadyPromise = null;
+  for (const [, p] of ttsPending) {
+    clearTimeout(p.timer);
+    p.reject(new Error('TTS worker stopped'));
+  }
+  ttsPending.clear();
+}
+
+function ensureTtsWorker(): Promise<void> {
+  if (ttsWorker && ttsReadyPromise) return ttsReadyPromise;
+
+  const pythonBin = process.env.KOKORO_PYTHON || DEFAULT_KOKORO_PYTHON;
+  const workerScript = path.join(__dirname, 'scripts', 'tts_worker.py');
+  if (!fs.existsSync(pythonBin) || !fs.existsSync(workerScript)) {
+    return Promise.reject(new Error('Local Kokoro TTS runtime not available'));
+  }
+
+  ttsReadyPromise = new Promise<void>((resolve, reject) => {
+    const child = spawn(pythonBin, [workerScript, '--worker'], {
+      stdio: ['pipe', 'pipe', 'ignore'],
+      windowsHide: true,
+      env: {
+        ...process.env,
+        OMP_NUM_THREADS: '4',
+        OPENBLAS_NUM_THREADS: '4',
+        MKL_NUM_THREADS: '4',
+      },
+    });
+    ttsWorker = child;
+
+    let settled = false;
+    const readyTimer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        stopTtsWorker();
+        reject(new Error('TTS worker startup timeout'));
+      }
+    }, 30000);
+
+    const rl = readline.createInterface({ input: child.stdout });
+    rl.on('line', (line) => {
+      if (!line.startsWith(TTS_PREFIX)) return;
+      try {
+        const msg = JSON.parse(line.slice(TTS_PREFIX.length)) as {
+          ready?: boolean;
+          id?: number;
+          ok?: boolean;
+          audio?: string;
+          error?: string;
+        };
+        if (msg.ready && !settled) {
+          settled = true;
+          clearTimeout(readyTimer);
+          resolve();
+          return;
+        }
+        if (typeof msg.id === 'number') {
+          const pending = ttsPending.get(msg.id);
+          if (!pending) return;
+          ttsPending.delete(msg.id);
+          clearTimeout(pending.timer);
+          if (msg.ok && msg.audio) {
+            pending.resolve(Buffer.from(msg.audio, 'base64'));
+          } else {
+            pending.reject(new Error(msg.error || 'TTS failed'));
+          }
+        }
+      } catch {
+        // ignore malformed line
+      }
+    });
+
+    child.on('exit', () => {
+      clearTimeout(readyTimer);
+      if (!settled) {
+        settled = true;
+        reject(new Error('TTS worker exited before ready'));
+      }
+      if (ttsWorker === child) {
+        ttsWorker = null;
+        ttsReadyPromise = null;
+      }
+      for (const [, p] of ttsPending) {
+        clearTimeout(p.timer);
+        p.reject(new Error('TTS worker exited'));
+      }
+      ttsPending.clear();
+    });
+  });
+
+  return ttsReadyPromise;
+}
+
+async function synthesizeDynamicSpeech(text: string): Promise<Buffer> {
+  const key = text.trim();
+  const cached = ttsCache.get(key);
+  if (cached) return cached;
+
+  await ensureTtsWorker();
+  if (!ttsWorker) throw new Error('TTS worker unavailable');
+
+  const id = ++ttsSeq;
+  const buf = await new Promise<Buffer>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      ttsPending.delete(id);
+      reject(new Error('TTS synthesis timeout'));
+    }, 25000);
+    ttsPending.set(id, { resolve, reject, timer });
+    ttsWorker!.stdin.write(`${JSON.stringify({ id, text: key })}\n`);
+  });
+
+  if (ttsCache.size >= MAX_TTS_CACHE) {
+    const firstKey = ttsCache.keys().next().value;
+    if (firstKey) ttsCache.delete(firstKey);
+  }
+  ttsCache.set(key, buf);
+  return buf;
+}
+
+function detectSection(query: string): string | undefined {
+  const q = query.toLowerCase();
+  if (/\b(project|projects|study\s*ai|rag|chroma|room portfolio|world portfolio|built)\b/.test(q)) return 'work';
+  if (/\b(experience|intern|internship|luminar|white track|work history)\b/.test(q)) return 'experience';
+  if (/\b(skill|skills|stack|tech|education|college|degree|diploma|cgpa)\b/.test(q)) return 'skills';
+  if (/\b(contact|email|mail|hire|github|linkedin|resume|cv)\b/.test(q)) return 'contact';
+  if (/\b(about pranav|who is pranav|where.*pranav.*from|location)\b/.test(q)) return 'about';
+  return undefined;
+}
 
 async function startServer() {
   const app = express();
@@ -17,6 +203,118 @@ async function startServer() {
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('X-Frame-Options', 'DENY');
     next();
+  });
+
+  app.post('/api/chat', express.json({ limit: '32kb' }), async (req, res) => {
+    const groqKey = process.env.GROQ_API_KEY?.trim();
+    const xaiKey = process.env.XAI_API_KEY?.trim();
+    const apiKey = groqKey || xaiKey;
+    if (!apiKey) {
+      res.status(503).json({ error: 'API key not configured' });
+      return;
+    }
+
+    const useGroq = Boolean(groqKey) || apiKey.startsWith('gsk_');
+    const apiUrl = useGroq ? GROQ_API_URL : XAI_API_URL;
+    const model = useGroq ? GROQ_MODEL : XAI_MODEL;
+    const provider = useGroq ? 'Groq' : 'Grok';
+
+    const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+    if (!message || message.length > 500) {
+      res.status(400).json({ error: 'Invalid message' });
+      return;
+    }
+
+    const rawHistory = Array.isArray(req.body?.history) ? req.body.history : [];
+    const history = rawHistory
+      .filter(
+        (m: unknown): m is { role: 'user' | 'assistant'; content: string } =>
+          Boolean(m) &&
+          typeof m === 'object' &&
+          ((m as { role?: string }).role === 'user' || (m as { role?: string }).role === 'assistant') &&
+          typeof (m as { content?: string }).content === 'string',
+      )
+      .slice(-6)
+      .map((m: { role: 'user' | 'assistant'; content: string }) => ({
+        role: m.role,
+        content: m.content.trim().slice(0, 400),
+      }));
+
+    try {
+      const upstream = await fetch(apiUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model,
+          temperature: 0.5,
+          max_tokens: 180,
+          messages: [
+            { role: 'system', content: SYSTEM_PROMPT },
+            ...history,
+            { role: 'user', content: message },
+          ],
+        }),
+        signal: AbortSignal.timeout(20000),
+      });
+
+      if (!upstream.ok) {
+        const rawErr = await upstream.text();
+        let detail = `${provider} API request failed`;
+        try {
+          const parsed = JSON.parse(rawErr) as { error?: string | { message?: string } };
+          if (typeof parsed.error === 'string') detail = parsed.error;
+          else if (parsed.error?.message) detail = parsed.error.message;
+        } catch {
+          if (rawErr) detail = rawErr.slice(0, 200);
+        }
+        const safeDetail = detail.split(apiKey).join('[redacted]');
+        console.error(`[chat] ${provider} HTTP ${upstream.status}: ${safeDetail}`);
+        res.status(upstream.status).json({ error: safeDetail });
+        return;
+      }
+
+      const data = (await upstream.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      const reply = data.choices?.[0]?.message?.content?.trim();
+      if (!reply) {
+        res.status(502).json({ error: `Empty response from ${provider}` });
+        return;
+      }
+
+      res.json({
+        reply,
+        section: detectSection(message),
+        farewell: /\b(bye|goodbye|see you|see ya|stop ai|go to sleep)\b/i.test(message),
+      });
+    } catch {
+      res.status(502).json({ error: `Failed to reach ${provider} API` });
+    }
+  });
+
+  app.post('/api/tts/warm', (_req, res) => {
+    void ensureTtsWorker().catch(() => {
+      // Best-effort background warmup.
+    });
+    res.status(202).json({ ok: true });
+  });
+
+  app.post('/api/tts', express.json({ limit: '16kb' }), async (req, res) => {
+    const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+    if (!text || text.length > 500) {
+      res.status(400).json({ error: 'Invalid text' });
+      return;
+    }
+
+    try {
+      const audio = await synthesizeDynamicSpeech(text);
+      res.status(200).type('audio/ogg').send(audio);
+    } catch {
+      res.status(503).json({ error: 'Local neural TTS unavailable' });
+    }
   });
 
   const isProd = process.env.NODE_ENV === 'production';
@@ -42,8 +340,20 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Server listening on http://localhost:${PORT}`);
+    // Non-blocking background warm-up so dynamic Kokoro replies start in ~1s instead of cold-loading.
+    void ensureTtsWorker().catch(() => {});
   });
 }
+
+process.on('SIGINT', () => {
+  stopTtsWorker();
+  process.exit(0);
+});
+process.on('SIGTERM', () => {
+  stopTtsWorker();
+  process.exit(0);
+});
+process.on('exit', stopTtsWorker);
 
 startServer().catch((err) => {
   console.error('Failed to start server:', err);

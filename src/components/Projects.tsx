@@ -194,7 +194,7 @@ const CarouselCard3D = memo(function CarouselCard3D({
   );
 });
 
-export const Projects = memo(function Projects() {
+export const Projects = memo(function Projects({ onScrollToY }: { onScrollToY?: (y: number) => void }) {
   const shouldReduce = useReducedMotion();
 
   // Desktop pinned scroll-driven 3D coverflow stage
@@ -224,8 +224,9 @@ export const Projects = memo(function Projects() {
     const sectionTop = rect.top + window.scrollY;
     const maxScroll = Math.max(1, el.offsetHeight - window.innerHeight);
     const targetY = sectionTop + (clamped / (COUNT - 1)) * maxScroll;
-    window.scrollTo({ top: targetY, behavior: 'smooth' });
-  }, []);
+    if (onScrollToY) onScrollToY(targetY);
+    else window.scrollTo({ top: targetY, behavior: 'smooth' });
+  }, [onScrollToY]);
 
   // Horizontal pointer drag on desktop deck
   const dragStartX = useRef<number | null>(null);
@@ -419,7 +420,7 @@ export const Projects = memo(function Projects() {
                 })}
               </div>
 
-              <div className="flex items-center gap-3 w-[180px]">
+              <div className="flex items-center gap-3 w-[180px] lg:mr-32">
                 <div className="relative flex-1 h-px bg-white/15 overflow-hidden">
                   <motion.div
                     style={{ scaleX: barScaleX }}
