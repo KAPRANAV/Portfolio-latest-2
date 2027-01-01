@@ -14,6 +14,21 @@ const XAI_API_URL = 'https://api.x.ai/v1/chat/completions';
 const XAI_MODEL = process.env.XAI_MODEL || 'grok-3-mini-fast';
 const GROQ_API_URL = 'https://api.groq.com/openai/v1/chat/completions';
 const GROQ_MODEL = process.env.GROQ_MODEL || 'openai/gpt-oss-20b';
+const GROQ_STT_URL = 'https://api.groq.com/openai/v1/audio/transcriptions';
+const GROQ_STT_MODEL = process.env.GROQ_STT_MODEL || 'whisper-large-v3-turbo';
+const GROQ_TTS_URL = 'https://api.groq.com/openai/v1/audio/speech';
+const GROQ_TTS_MODEL = process.env.GROQ_TTS_MODEL || 'canopylabs/orpheus-v1-english';
+const GROQ_TTS_VOICE = process.env.GROQ_TTS_VOICE || 'autumn';
+const STT_DOMAIN_PROMPT =
+  'K A Pranav, Jiya, StudyAI, RAG-Application, ChromaDB, Three.js, MERN, Luminar Technolab, White Track Technologies, MGM Polytechnic College, CGPA, Thiruvananthapuram, Groq LLM, Rapier3D, GitHub, LinkedIn.';
+
+function trimForOrpheus(text: string): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (clean.length <= 200) return clean;
+  const cut = clean.slice(0, 198);
+  const lastStop = Math.max(cut.lastIndexOf('.'), cut.lastIndexOf('!'), cut.lastIndexOf('?'));
+  return lastStop > 60 ? cut.slice(0, lastStop + 1) : cut;
+}
 const DEFAULT_KOKORO_PYTHON =
   'C:\\Users\\pranav\\.gemini\\antigravity\\brain\\b027ec6d-ff88-4245-be9e-396f0e67be1d\\scratch\\tts-venv\\Scripts\\python.exe';
 
@@ -21,7 +36,7 @@ const SYSTEM_PROMPT = [
   "You are Jiya, K A Pranav's friendly, sharp, natural-sounding AI assistant on his developer portfolio.",
   'You can answer ANY question — both about Pranav/his resume/portfolio and general questions outside the portfolio.',
   'STRICT RULE FOR RESUME QUESTIONS: When the user asks about one particular detail from the resume (for example CGPA, phone number, email, location, college, degree, graduation year, certifications, a specific internship, dates, a specific skill category, GitHub, LinkedIn, or a single project), answer ONLY that exact requested detail in one crisp sentence. Do not add unrelated resume sections.',
-  'Reply in 1 to 2 short, clear, conversational English sentences suitable for speech synthesis.',
+  'Reply in 1 to 2 short, clear, conversational English sentences (under 190 characters when possible) suitable for speech synthesis.',
   'Do not use markdown, bullet lists, code blocks, URLs, or emojis.',
   'Never tell the user to click or tap you to dance or strike cute poses.',
   '',
@@ -295,6 +310,55 @@ async function startServer() {
     }
   });
 
+  app.post('/api/stt', express.raw({ type: '*/*', limit: '4mb' }), async (req, res) => {
+    const groqKey = process.env.GROQ_API_KEY?.trim() || process.env.XAI_API_KEY?.trim();
+    if (!groqKey || !groqKey.startsWith('gsk_')) {
+      res.status(503).json({ error: 'Groq STT key not configured' });
+      return;
+    }
+
+    const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    if (buf.length < 1200) {
+      res.status(400).json({ error: 'Audio too short' });
+      return;
+    }
+
+    const rawType = String(req.headers['content-type'] || 'audio/webm').split(';')[0].trim();
+    const ext = rawType.includes('mp4')
+      ? 'mp4'
+      : rawType.includes('ogg')
+        ? 'ogg'
+        : rawType.includes('wav')
+          ? 'wav'
+          : 'webm';
+
+    const form = new FormData();
+    form.append('model', GROQ_STT_MODEL);
+    form.append('language', 'en');
+    form.append('temperature', '0');
+    form.append('prompt', STT_DOMAIN_PROMPT);
+    form.append('file', new Blob([new Uint8Array(buf)], { type: rawType }), `speech.${ext}`);
+
+    try {
+      const upstream = await fetch(GROQ_STT_URL, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${groqKey}` },
+        body: form,
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!upstream.ok) {
+        const err = await upstream.text();
+        console.error(`[stt] Groq HTTP ${upstream.status}: ${err.slice(0, 200)}`);
+        res.status(upstream.status).json({ error: 'Transcription failed' });
+        return;
+      }
+      const data = (await upstream.json()) as { text?: string };
+      res.status(200).json({ text: (data.text || '').trim() });
+    } catch {
+      res.status(502).json({ error: 'Groq Whisper request failed' });
+    }
+  });
+
   app.post('/api/tts/warm', (_req, res) => {
     void ensureTtsWorker().catch(() => {
       // Best-effort background warmup.
@@ -312,8 +376,42 @@ async function startServer() {
     try {
       const audio = await synthesizeDynamicSpeech(text);
       res.status(200).type('audio/ogg').send(audio);
+      return;
     } catch {
-      res.status(503).json({ error: 'Local neural TTS unavailable' });
+      // Fall through to Groq Orpheus cloud neural TTS when local Kokoro isn't available.
+    }
+
+    const groqKey = process.env.GROQ_API_KEY?.trim() || process.env.XAI_API_KEY?.trim();
+    if (!groqKey || !groqKey.startsWith('gsk_')) {
+      res.status(503).json({ error: 'Neural TTS unavailable' });
+      return;
+    }
+
+    try {
+      const upstream = await fetch(GROQ_TTS_URL, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${groqKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: GROQ_TTS_MODEL,
+          voice: GROQ_TTS_VOICE,
+          input: trimForOrpheus(text),
+          response_format: 'wav',
+        }),
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!upstream.ok) {
+        const err = await upstream.text();
+        console.error(`[tts] Groq Orpheus HTTP ${upstream.status}: ${err.slice(0, 200)}`);
+        res.status(upstream.status).json({ error: 'Cloud TTS unavailable' });
+        return;
+      }
+      const wav = Buffer.from(await upstream.arrayBuffer());
+      res.status(200).type('audio/wav').send(wav);
+    } catch {
+      res.status(503).json({ error: 'Neural TTS unavailable' });
     }
   });
 

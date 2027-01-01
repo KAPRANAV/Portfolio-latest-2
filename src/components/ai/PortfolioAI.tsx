@@ -185,12 +185,58 @@ export function PortfolioAI({ onNavigate }: PortfolioAIProps) {
 
     let disposed = false;
     let modelReady = false;
-    let pendingOpen = false;
+    let wakeStarted = false;
     let isExiting = false;
     let isRunningLoop = false;
+    let discProgress = 0;
     let holoProgress = 0;
-    const ENTRY_DURATION = 0.95;
-    const EXIT_DURATION = 0.72;
+    const DISC_DURATION = 0.42;
+    const ENTRY_DURATION = 0.92;
+    const EXIT_DURATION = 0.68;
+
+    // Standalone instant emitter disc so clicking AI shows a circular hologram animation immediately
+    // even while character.glb finishes downloading/compiling.
+    const introDiscUniforms = {
+      uTime: { value: 0 },
+      uProgress: { value: 0 },
+    };
+    const introDiscGeo = new THREE.PlaneGeometry(1.58, 1.58);
+    const introDiscMat = new THREE.ShaderMaterial({
+      uniforms: introDiscUniforms,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv * 2.0 - 1.0;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform float uProgress;
+        varying vec2 vUv;
+        void main() {
+          float r = length(vUv);
+          float a = atan(vUv.y, vUv.x);
+          float sweep = smoothstep(uProgress * 1.08, uProgress * 0.65, r);
+          float outerR = mix(0.06, 0.74, uProgress);
+          float outer = smoothstep(0.036, 0.0, abs(r - outerR));
+          float spinArc = smoothstep(0.025, 0.0, abs(r - outerR * 0.78)) * smoothstep(0.25, 0.95, sin(a * 3.0 - uTime * 4.5));
+          float inner = smoothstep(0.020, 0.0, abs(r - outerR * 0.52)) * (0.55 + 0.45 * sin(a * 6.0 + uTime * 2.2));
+          float core = smoothstep(outerR * 0.95, 0.0, r) * 0.34;
+          float alpha = (outer * 1.0 + spinArc * 0.85 + inner * 0.6 + core) * sweep * smoothstep(0.0, 0.08, uProgress);
+          vec3 col = mix(vec3(0.14, 0.64, 1.0), vec3(0.46, 0.98, 1.0), 0.5 + 0.5 * sin(uTime * 2.2 + r * 4.0));
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
+    });
+    const introDiscMesh = new THREE.Mesh(introDiscGeo, introDiscMat);
+    introDiscMesh.rotation.x = -Math.PI / 2;
+    introDiscMesh.position.y = 0.006;
+    scene.add(introDiscMesh);
 
     let modelRoot: THREE.Object3D | null = null;
     let mixer: THREE.AnimationMixer | null = null;
@@ -207,6 +253,8 @@ export function PortfolioAI({ onNavigate }: PortfolioAIProps) {
     let currentAction: THREE.AnimationAction | null = null;
     let currentAnimId = 'Custom_Idle';
     let isSpeaking = false;
+    let isThinking = false;
+    let activeTurnAbort: AbortController | null = null;
     let actionReturnTimer: number | null = null;
     let lastActionIdx = -1;
     let rafId = 0;
@@ -341,14 +389,27 @@ export function PortfolioAI({ onNavigate }: PortfolioAIProps) {
       rafId = window.requestAnimationFrame(animate);
       const delta = Math.min(clock.getDelta(), 0.05);
 
-      if (modelReady) {
-        if (!isExiting && holoProgress < 1) {
-          holoProgress = Math.min(1, holoProgress + delta / ENTRY_DURATION);
-        } else if (isExiting) {
+      if (!isExiting) {
+        if (discProgress < 1) {
+          discProgress = Math.min(1, discProgress + delta / DISC_DURATION);
+        } else if (modelReady) {
+          if (!wakeStarted) {
+            wakeStarted = true;
+            startModelGreeting();
+          }
+          if (holoProgress < 1) {
+            holoProgress = Math.min(1, holoProgress + delta / ENTRY_DURATION);
+          }
+        }
+      } else {
+        if (holoProgress > 0) {
           holoProgress = Math.max(0, holoProgress - delta / EXIT_DURATION);
-          if (holoProgress <= 0.001) {
+        } else {
+          discProgress = Math.max(0, discProgress - delta / (DISC_DURATION * 0.85));
+          if (discProgress <= 0.001) {
             stopLoop();
             isExiting = false;
+            wakeStarted = false;
             activeRef.current = false;
             setExiting(false);
             setActive(false);
@@ -365,7 +426,11 @@ export function PortfolioAI({ onNavigate }: PortfolioAIProps) {
       }
 
       const elapsed = clock.elapsedTime;
+      const easedDisc = isExiting ? discProgress * discProgress : easeOutCubic(discProgress);
       const easedProgress = isExiting ? holoProgress * holoProgress : easeOutCubic(holoProgress);
+      introDiscUniforms.uTime.value = elapsed;
+      introDiscUniforms.uProgress.value = easedDisc;
+      introDiscMesh.visible = easedDisc > 0.002 && easedProgress < 0.99;
       for (const h of holoHandles) {
         h.update(elapsed, easedProgress, 1);
       }
@@ -419,16 +484,30 @@ export function PortfolioAI({ onNavigate }: PortfolioAIProps) {
       rafId = window.requestAnimationFrame(animate);
     };
 
+    const cancelActiveTurn = () => {
+      if (activeTurnAbort) {
+        activeTurnAbort.abort();
+        activeTurnAbort = null;
+      }
+      voice.stopSpeaking();
+      clearAutoTimers();
+      isThinking = false;
+      isSpeaking = false;
+      setThinkingUI(false);
+      setSpeakingUI(false);
+      setCaptionText('');
+    };
+
     const respondToTranscript = async (transcript: string) => {
       if (disposed || isExiting || !activeRef.current) return;
 
-      // Show a minimal "Thinking…" state while preparing the reply & voice so the
-      // caption never appears silently before Jiya starts speaking.
-      clearAutoTimers();
-      voice.stopListening();
+      cancelActiveTurn();
       setHeardText('');
-      setCaptionText('');
+      isThinking = true;
       setThinkingUI(true);
+
+      const turnAbort = new AbortController();
+      activeTurnAbort = turnAbort;
 
       let speechText: string;
       let audioUrl: string | undefined;
@@ -442,8 +521,9 @@ export function PortfolioAI({ onNavigate }: PortfolioAIProps) {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ message: transcript, history: chatHistory.slice(-6) }),
+          signal: turnAbort.signal,
         });
-        if (!res.ok) throw new Error('Grok unavailable');
+        if (!res.ok) throw new Error('AI unavailable');
         const data = (await res.json()) as {
           reply?: string;
           section?: string;
@@ -455,6 +535,7 @@ export function PortfolioAI({ onNavigate }: PortfolioAIProps) {
         farewell = Boolean(data.farewell);
         animation = farewell ? 'Custom_Wave' : 'Agree_Gesture';
       } catch {
+        if (turnAbort.signal.aborted || activeTurnAbort !== turnAbort) return;
         const fallback = answerPortfolioQuery(transcript);
         speechText = fallback.speech;
         audioUrl = fallback.audioUrl;
@@ -463,11 +544,16 @@ export function PortfolioAI({ onNavigate }: PortfolioAIProps) {
         farewell = Boolean(fallback.farewell);
       }
 
-      if (disposed || isExiting || !activeRef.current) {
-        setThinkingUI(false);
+      if (disposed || isExiting || !activeRef.current || turnAbort.signal.aborted || activeTurnAbort !== turnAbort) {
+        if (activeTurnAbort === turnAbort) {
+          activeTurnAbort = null;
+          isThinking = false;
+          setThinkingUI(false);
+        }
         return;
       }
 
+      activeTurnAbort = null;
       chatHistory.push({ role: 'user', content: transcript });
       chatHistory.push({ role: 'assistant', content: speechText });
       if (chatHistory.length > 12) chatHistory.splice(0, chatHistory.length - 12);
@@ -482,6 +568,7 @@ export function PortfolioAI({ onNavigate }: PortfolioAIProps) {
         {
           onStart: () => {
             if (disposed || isExiting) return;
+            isThinking = false;
             setThinkingUI(false);
             isSpeaking = true;
             setSpeakingUI(true);
@@ -490,6 +577,7 @@ export function PortfolioAI({ onNavigate }: PortfolioAIProps) {
           },
           onEnd: () => {
             if (disposed || isExiting) return;
+            isThinking = false;
             setThinkingUI(false);
             isSpeaking = false;
             setSpeakingUI(false);
@@ -498,7 +586,7 @@ export function PortfolioAI({ onNavigate }: PortfolioAIProps) {
               exitFnRef.current?.();
             } else if (micEnabledRef.current) {
               scheduleCaptionClear(2000);
-              beginListening(false);
+              playAnim('Custom_Listen', 0.3);
             } else {
               scheduleCaptionClear(2600);
               playAnim('Custom_Idle', 0.32);
@@ -510,33 +598,38 @@ export function PortfolioAI({ onNavigate }: PortfolioAIProps) {
 
     const beginListening = (isManualRetry = false) => {
       if (disposed || isExiting || !activeRef.current || !micEnabledRef.current) return;
-      isSpeaking = false;
-      playAnim('Custom_Listen', 0.3);
-      voice.startListening(
-        (transcript) => {
+      if (!isSpeaking && !isThinking) playAnim('Custom_Listen', 0.3);
+      voice.startListening({
+        onTranscript: (transcript) => {
           setHeardText('');
           void respondToTranscript(transcript);
         },
-        (listening) => {
+        onListeningState: (listening) => {
           if (!listening) setHeardText('');
-          if (disposed || isExiting || isSpeaking || actionReturnTimer !== null || !activeRef.current) return;
+          if (disposed || isExiting || isSpeaking || isThinking || actionReturnTimer !== null || !activeRef.current) return;
           playAnim(listening ? 'Custom_Listen' : 'Custom_Idle', 0.3);
         },
-        () => micEnabledRef.current && !isSpeaking && !isExiting && activeRef.current && !disposed,
+        shouldKeepListening: () => micEnabledRef.current && !isExiting && activeRef.current && !disposed,
         isManualRetry,
-        () => {
+        onUnavailable: () => {
           if (disposed) return;
           micEnabledRef.current = false;
           setMicOn(false);
           setHeardText('');
-          if (!isSpeaking && activeRef.current && !isExiting) {
+          if (!isSpeaking && !isThinking && activeRef.current && !isExiting) {
             playAnim('Custom_Idle', 0.3);
           }
         },
-        (interim) => {
+        onInterim: (interim) => {
           if (!disposed) setHeardText(interim);
         },
-      );
+        isSpeakingOrThinking: () => isSpeaking || isThinking,
+        onBargeIn: () => {
+          if (disposed || isExiting || !activeRef.current) return;
+          cancelActiveTurn();
+          playAnim('Custom_Listen', 0.16);
+        },
+      });
     };
 
     toggleMicFnRef.current = () => {
@@ -546,39 +639,23 @@ export function PortfolioAI({ onNavigate }: PortfolioAIProps) {
         setMicOn(false);
         setHeardText('');
         voice.stopListening();
-        if (!isSpeaking) {
+        if (!isSpeaking && !isThinking) {
           playAnim('Custom_Idle', 0.3);
         }
       } else {
         micEnabledRef.current = true;
         setMicOn(true);
-        clearAutoTimers();
-        voice.stopSpeaking();
-        isSpeaking = false;
-        setThinkingUI(false);
-        setSpeakingUI(false);
-        setCaptionText('');
+        cancelActiveTurn();
         beginListening(true);
       }
     };
 
-    const triggerWakeOpen = () => {
-      if (disposed) return;
-      clearAutoTimers();
-      restoreProceduralBones();
-      isExiting = false;
-      setExiting(false);
-      activeRef.current = true;
-      micEnabledRef.current = false;
-      setMicOn(false);
-      holoProgress = 0;
+    const startModelGreeting = () => {
+      if (disposed || isExiting || !activeRef.current) return;
       headYaw = THREE.MathUtils.clamp(pointerTarget.x * 0.56, -0.56, 0.42);
       headPitch = THREE.MathUtils.clamp(pointerTarget.y * 0.3, -0.28, 0.24);
       isSpeaking = true;
       playAnim('Custom_Wake', 0.06);
-      startLoop();
-      // Pre-warm the local Kokoro worker in the background so dynamic answers start faster.
-      void fetch('/api/tts/warm', { method: 'POST' }).catch(() => {});
       voice.speak(GREETING_SPEECH, {
         onStart: () => {
           if (!disposed && !isExiting) {
@@ -597,13 +674,25 @@ export function PortfolioAI({ onNavigate }: PortfolioAIProps) {
       });
     };
 
+    const triggerWakeOpen = () => {
+      if (disposed) return;
+      cancelActiveTurn();
+      restoreProceduralBones();
+      isExiting = false;
+      wakeStarted = false;
+      setExiting(false);
+      activeRef.current = true;
+      micEnabledRef.current = false;
+      setMicOn(false);
+      // Disc always animates open FIRST (0 -> 1), then model rises in.
+      discProgress = 0;
+      holoProgress = 0;
+      startLoop();
+      // Pre-warm the local Kokoro worker in the background so dynamic answers start fast.
+      void fetch('/api/tts/warm', { method: 'POST' }).catch(() => {});
+    };
+
     openFnRef.current = () => {
-      if (!modelReady) {
-        pendingOpen = true;
-        activeRef.current = true;
-        startLoop();
-        return;
-      }
       triggerWakeOpen();
     };
 
@@ -613,16 +702,11 @@ export function PortfolioAI({ onNavigate }: PortfolioAIProps) {
       micEnabledRef.current = false;
       setMicOn(false);
       setHeardText('');
-      setCaptionText('');
-      setSpeakingUI(false);
-      setThinkingUI(false);
+      cancelActiveTurn();
+      voice.stopListening();
       setExiting(true);
       setHovered(false);
-      clearAutoTimers();
-      voice.stopListening();
-      voice.stopSpeaking();
-      if (!modelReady) {
-        pendingOpen = false;
+      if (!modelReady && discProgress <= 0.001) {
         stopLoop();
         isExiting = false;
         activeRef.current = false;
@@ -685,10 +769,7 @@ export function PortfolioAI({ onNavigate }: PortfolioAIProps) {
       for (const h of holoHandles) h.update(0, 0, 1);
 
       modelReady = true;
-      if (pendingOpen && activeRef.current) {
-        pendingOpen = false;
-        triggerWakeOpen();
-      }
+      // If user already clicked AI and the disc is ready, animate() triggers startModelGreeting().
     });
 
     return () => {
@@ -705,6 +786,9 @@ export function PortfolioAI({ onNavigate }: PortfolioAIProps) {
       voice.dispose();
       if (voiceRef.current === voice) voiceRef.current = null;
       mixer?.stopAllAction();
+      scene.remove(introDiscMesh);
+      introDiscGeo.dispose();
+      introDiscMat.dispose();
       for (const h of holoHandles) {
         scene.remove(h.baseGroup);
         h.dispose();

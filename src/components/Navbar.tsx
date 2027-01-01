@@ -184,8 +184,11 @@ export function Navbar({ onNavigate }: NavbarProps) {
   const pillRef = useRef<HTMLDivElement>(null);
   const waterRef = useRef<LiquidWaterHandle>(null);
   const lastLinkPointerRef = useRef<{ x: number; t: number } | null>(null);
+  const lastHoveredIdxRef = useRef<number | null>(null);
   const shouldReduce = useReducedMotion();
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [pullback, setPullback] = useState<{ fromId: string; dir: number; seq: number } | null>(null);
+  const [stretchSeq, setStretchSeq] = useState(0);
   const [menuOpen, setMenuOpen] = useState(false);
 
   useEffect(() => {
@@ -198,15 +201,36 @@ export function Navbar({ onNavigate }: NavbarProps) {
   }, [menuOpen]);
 
   const handleLinkEnter = (id: string, e: PointerEvent<HTMLAnchorElement>) => {
+    const prevId = hoveredId;
+    const prevNorm = lastLinkPointerRef.current?.x ?? null;
+    const nextIdx = NAV_LINKS.findIndex((l) => l.id === id);
+    const prevIdx = lastHoveredIdxRef.current;
+    const dir =
+      prevIdx !== null && nextIdx !== -1 && prevIdx !== nextIdx
+        ? Math.sign(nextIdx - prevIdx)
+        : 1;
+
     setHoveredId(id);
+    if (nextIdx !== -1) {
+      if (prevId && prevId !== id && prevId !== 'brand') {
+        setPullback((p) => ({ fromId: prevId, dir, seq: (p?.seq ?? 0) + 1 }));
+        setStretchSeq((n) => n + 1);
+      }
+      lastHoveredIdxRef.current = nextIdx;
+    }
+
     if (shouldReduce || !pillRef.current) return;
     const pillRect = pillRef.current.getBoundingClientRect();
     const linkRect = e.currentTarget.getBoundingClientRect();
     const midNorm = (linkRect.left + linkRect.width * 0.5 - pillRect.left) / pillRect.width;
-    const dir = lastLinkPointerRef.current ? Math.sign(midNorm - lastLinkPointerRef.current.x) || 1 : 1;
+    const wakeDir = prevNorm !== null ? Math.sign(midNorm - prevNorm) || dir : dir;
     lastLinkPointerRef.current = { x: midNorm, t: performance.now() };
-    // Gentle rolling ripple movement (never lowers the water)
-    waterRef.current?.wake(midNorm, dir * 1.9, -0.3);
+
+    // Liquid pullback physics: draw water back from departing link and crest at new link.
+    if (prevNorm !== null && Math.abs(midNorm - prevNorm) > 0.02) {
+      waterRef.current?.wake(prevNorm, wakeDir * 3.4, -0.5);
+    }
+    waterRef.current?.wake(midNorm, wakeDir * 2.8, 0.72);
   };
 
   const handleLinkMove = (e: PointerEvent<HTMLAnchorElement>) => {
@@ -217,10 +241,10 @@ export function Navbar({ onNavigate }: NavbarProps) {
     const now = performance.now();
     const prev = lastLinkPointerRef.current;
     waterRef.current?.setPointer(nx, ny);
-    if (prev && now - prev.t > 24) {
-      const vx = ((nx - prev.x) * pillRect.width) / Math.max(12, now - prev.t);
-      if (Math.abs(vx) > 0.04) {
-        waterRef.current?.wake(nx, vx * 4.5, -0.15);
+    if (prev && now - prev.t > 18) {
+      const vx = ((nx - prev.x) * pillRect.width) / Math.max(10, now - prev.t);
+      if (Math.abs(vx) > 0.03) {
+        waterRef.current?.wake(nx, vx * 5.2, -0.18);
       }
       lastLinkPointerRef.current = { x: nx, t: now };
     }
@@ -233,6 +257,8 @@ export function Navbar({ onNavigate }: NavbarProps) {
 
   const handlePillLeave = () => {
     setHoveredId(null);
+    setPullback(null);
+    lastHoveredIdxRef.current = null;
     lastLinkPointerRef.current = null;
     waterRef.current?.setPointer(null, null);
   };
@@ -297,14 +323,44 @@ export function Navbar({ onNavigate }: NavbarProps) {
                     e.preventDefault();
                     handleClick(link.id);
                   }}
-                  className="relative px-4 py-2 text-[0.9375rem] font-medium text-white hover:text-white rounded-full whitespace-nowrap transition-colors duration-150"
+                  className="relative px-4 py-2 text-[0.9375rem] font-medium text-white hover:text-white rounded-full whitespace-nowrap transition-transform duration-100 will-change-transform"
                 >
+                  {/* Trailing liquid pullback meniscus that snaps toward the next hovered link */}
+                  <AnimatePresence>
+                    {pullback && pullback.fromId === link.id && !shouldReduce && (
+                      <motion.span
+                        key={`pull-${pullback.seq}`}
+                        initial={{ opacity: 0.52, scaleX: 1.05, scaleY: 0.94, x: 0 }}
+                        animate={{
+                          opacity: 0,
+                          scaleX: 0.34,
+                          scaleY: 0.72,
+                          x: pullback.dir * 26,
+                        }}
+                        exit={{ opacity: 0 }}
+                        transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+                        className="pointer-events-none liquid-glass-droplet absolute inset-0 rounded-full -z-20"
+                      />
+                    )}
+                  </AnimatePresence>
+
+                  {/* Fast, fluid elastic droplet with horizontal surface-tension stretch */}
                   {isHovered && (
                     <motion.span
                       layoutId="liquid-droplet"
-                      transition={{ type: 'spring', stiffness: 360, damping: 26, mass: 0.8 }}
-                      className="liquid-glass-droplet absolute inset-0 rounded-full -z-10"
-                    />
+                      transition={{ type: 'spring', stiffness: 560, damping: 28, mass: 0.46 }}
+                      className="liquid-glass-droplet absolute inset-0 rounded-full -z-10 will-change-transform"
+                    >
+                      {!shouldReduce && (
+                        <motion.span
+                          key={stretchSeq}
+                          initial={{ scaleX: 1.24, scaleY: 0.88 }}
+                          animate={{ scaleX: [1.24, 0.95, 1], scaleY: [0.88, 1.05, 1] }}
+                          transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+                          className="absolute inset-0 rounded-full bg-gradient-to-b from-white/18 via-transparent to-cyan-200/12"
+                        />
+                      )}
+                    </motion.span>
                   )}
                   <span className="relative z-10">
                     <PastedTextAlgae label={link.label} variant={idx + 1} />
